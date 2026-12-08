@@ -13,7 +13,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- Icon of the .exe in Explorer and the default for Windows' own lists. -->
     <ApplicationIcon>Assets\UltiMacro.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Product>UltiMacro</Product>
     <Company>Sulpharus</Company>
   </PropertyGroup>
