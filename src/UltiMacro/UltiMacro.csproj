@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <!-- Windows Forms is only used for the notification-area icon (WPF has none). -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WFAC010 wants DPI set the Windows Forms way; this is a WPF app and the manifest is correct for it. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Icon of the .exe in Explorer and the default for Windows' own lists. -->
+    <ApplicationIcon>Assets\UltiMacro.ico</ApplicationIcon>
+    <Version>1.1.0</Version>
+    <Product>UltiMacro</Product>
+    <Company>Sulpharus</Company>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Embedded so the window and the tray icon can load it at the right size. -->
+    <Resource Include="Assets\UltiMacro.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WPF's implicit usings leave out System.IO. -->
+    <Using Include="System.IO" />
+    <!-- Keep Windows Forms names from clashing with the WPF ones (Application, Button, MessageBox…). -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <InternalsVisibleTo Include="UltiMacro.Tests" />
+    <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

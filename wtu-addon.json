@@ -1,0 +1,13 @@
+{
+  "id": "ultimacro",
+  "name": "UltiMacro",
+  "publisher": "Sulpharus",
+  "description": "Record or build macros (clicks, key combos, typing, waits, find-image-on-screen, open/close apps), bind them to global hotkeys and play them back by software or through a USB keyboard/mouse board.",
+  "category": "Productivity",
+  "subcategory": "Automation",
+  "tags": ["macro", "automation", "hotkeys", "autoclicker", "portable"],
+  "keywords": ["record mouse and keyboard", "repeat clicks", "automate repetitive tasks", "global hotkey actions", "auto clicker"],
+  "homepage": "https://github.com/Sulpharus/UltiMacro",
+  "source": { "type": "github", "repo": "Sulpharus/UltiMacro", "assetPattern": "^UltiMacro\\.exe$" },
+  "install": { "kind": "addon", "launch": "UltiMacro.exe", "runAsAdmin": false }
+}

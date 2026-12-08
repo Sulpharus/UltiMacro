@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+dist/
+artifacts/
+TestResults/
+data/
+*.ultimacro

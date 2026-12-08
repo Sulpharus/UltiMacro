@@ -1,0 +1,638 @@
+<Window x:Class="UltiMacro.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:m="clr-namespace:UltiMacro.Models"
+        xmlns:local="clr-namespace:UltiMacro"
+        Title="UltiMacro" Icon="Assets/UltiMacro.ico" Width="1100" Height="780" MinWidth="900" MinHeight="600"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
+        FontFamily="{StaticResource UiFont}" FontSize="13" UseLayoutRounding="True"
+        StateChanged="Window_StateChanged">
+
+    <!-- Replaces the system title bar; the top 38 px of our own content acts as the caption. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="Vis" />
+        <local:EnumLabel x:Key="EnumLabel" />
+
+        <!-- Multi-word enum values read as words in the dropdowns. -->
+        <DataTemplate DataType="{x:Type m:ConditionKind}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
+        <DataTemplate DataType="{x:Type m:LoopMode}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
+        <DataTemplate DataType="{x:Type m:TriggerKind}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
+
+        <!-- Search region fields, shared by every step that looks for an image. -->
+        <DataTemplate x:Key="RegionEditor">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Search region: X, Y, width, height" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Width="54" Text="{Binding RegionX, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Width="54" Margin="6,0,0,0" Text="{Binding RegionY, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Width="54" Margin="6,0,0,0" Text="{Binding RegionW, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Width="54" Margin="6,0,0,0" Text="{Binding RegionH, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button Content="Pick region…" Click="PickRegion_Click" />
+                    <Button Margin="6,0,0,0" Content="Whole screen" Click="ClearRegion_Click"
+                            ToolTip="A width or height of 0 searches the whole screen." />
+                </StackPanel>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- The condition of an If, Loop or Wait until step. -->
+        <DataTemplate x:Key="ConditionEditor">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Condition" />
+                <ComboBox ItemsSource="{x:Static m:Enums.Conditions}" SelectedItem="{Binding Condition}" />
+                <StackPanel Visibility="{Binding UsesImage, Converter={StaticResource Vis}}">
+                    <TextBlock Style="{StaticResource Label}" Text="Image to look for on screen" />
+                    <TextBox Text="{Binding ImagePath, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Margin="0,8,0,0" HorizontalAlignment="Left" Content="Capture from screen…" Click="CaptureImage_Click" />
+                    <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                    <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+                </StackPanel>
+                <StackPanel Visibility="{Binding UsesPixel, Converter={StaticResource Vis}}">
+                    <TextBlock Style="{StaticResource Label}" Text="Pixel position (X, Y)" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Width="64" Text="{Binding X, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Width="64" Margin="6,0" Text="{Binding Y, UpdateSourceTrigger=PropertyChanged}" />
+                        <Button Content="Pick in 3 s" Click="PickPixel_Click" ToolTip="Takes the position and the colour under the cursor." />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Label}" Text="Colour, e.g. #1A2B3C" />
+                    <TextBox Text="{Binding Color, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                    <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <StackPanel Visibility="{Binding UsesWindow, Converter={StaticResource Vis}}">
+                    <TextBlock Style="{StaticResource Label}" Text="Window title contains" />
+                    <TextBox Text="{Binding Window, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:IfStep}">
+            <StackPanel>
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ConditionEditor}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="The steps up to the matching End run only when this holds. Add an Else step in between for the opposite case." />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:LoopStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Repeat" />
+                <ComboBox ItemsSource="{x:Static m:Enums.LoopModes}" SelectedItem="{Binding Mode}" />
+                <StackPanel x:Name="CountPart">
+                    <TextBlock Style="{StaticResource Label}" Text="Number of times" />
+                    <TextBox Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <ContentPresenter x:Name="WhilePart" Visibility="Collapsed" Content="{Binding}" ContentTemplate="{StaticResource ConditionEditor}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Repeats the steps up to the matching End. A Leave the loop step ends it early." />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Mode}" Value="While">
+                    <Setter TargetName="CountPart" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="WhilePart" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Mode}" Value="Forever">
+                    <Setter TargetName="CountPart" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:WaitUntilStep}">
+            <StackPanel>
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ConditionEditor}" />
+                <TextBlock Style="{StaticResource Label}" Text="Give up after (ms, 0 = never)" />
+                <TextBox Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Stop the macro on timeout" IsChecked="{Binding StopIfTimeout}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:ElseStep}">
+            <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                       Text="The steps from here to the End run when the If condition does not hold." />
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:EndStep}">
+            <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap" Text="Closes the nearest If or Loop above it." />
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:BreakStep}">
+            <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                       Text="Leaves the loop it is in and carries on after that loop's End. Usually placed inside an If." />
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:StopStep}">
+            <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap" Text="Ends the macro here, including any remaining repeats." />
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:FocusWindowStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Window title contains" />
+                <TextBox Text="{Binding Window, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Brings that window to the front, restoring it if minimised. The macro stops if no such window exists." />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:RunMacroStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Macro to run" />
+                <ComboBox ItemsSource="{Binding Macros, Source={x:Static local:App.Store}}" DisplayMemberPath="Name"
+                          SelectedValuePath="Name" SelectedValue="{Binding MacroName}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Runs that macro's steps here, with this macro's mouse speed, imperfection and target window." />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- One editor per step type; shown for the selected step. -->
+        <DataTemplate DataType="{x:Type m:ClickStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Mouse button" />
+                <ComboBox ItemsSource="{x:Static m:Enums.Buttons}" SelectedItem="{Binding Button}" />
+                <TextBlock Style="{StaticResource Label}" Text="Action (Down and Up make a drag)" />
+                <ComboBox ItemsSource="{x:Static m:Enums.ClickActions}" SelectedItem="{Binding Action}" />
+                <CheckBox Margin="0,14,0,0" Content="Click where the cursor already is" IsChecked="{Binding UseCurrentPosition}" />
+                <TextBlock Style="{StaticResource Label}" Text="Position (X, Y)" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Width="64" Text="{Binding X, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Width="64" Margin="6,0" Text="{Binding Y, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Content="Pick in 3 s" Click="PickPosition_Click" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Number of clicks" />
+                <TextBox Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Time between clicks (ms)" />
+                <TextBox Text="{Binding IntervalMs, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:MoveStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Position (X, Y)" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Width="64" Text="{Binding X, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBox Width="64" Margin="6,0" Text="{Binding Y, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button Content="Pick in 3 s" Click="PickPosition_Click" />
+                </StackPanel>
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:PathStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Recorded mouse movement" />
+                <TextBlock TextWrapping="Wrap" Text="{Binding Summary}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Replayed point for point with its original timing. Record again to change it." />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:ScrollStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Wheel notches (negative scrolls down)" />
+                <TextBox Text="{Binding Clicks, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:KeyStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Keys, e.g. Ctrl+Shift+A or Enter" />
+                <TextBox Text="{Binding Keys, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Number of presses" />
+                <TextBox Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Time between presses (ms)" />
+                <TextBox Text="{Binding IntervalMs, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:TextStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Text to type" />
+                <TextBox Height="120" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                         Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:WaitStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Wait (ms)" />
+                <TextBox Text="{Binding Ms, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:FindImageStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Image to look for on screen" />
+                <TextBox Text="{Binding ImagePath, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Margin="0,8,0,0" HorizontalAlignment="Left" Content="Capture from screen…" Click="CaptureImage_Click" />
+                <TextBlock Style="{StaticResource Label}" Text="When found" />
+                <ComboBox ItemsSource="{x:Static m:Enums.FoundActions}" SelectedItem="{Binding OnFound}" />
+                <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Keep looking for (ms)" />
+                <TextBox Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Stop the macro if not found" IsChecked="{Binding StopIfNotFound}" />
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:LaunchStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Program, file or URL" />
+                <TextBox Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Arguments" />
+                <TextBox Text="{Binding Arguments, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type m:CloseAppStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Process name without .exe, e.g. notepad" />
+                <TextBox Text="{Binding ProcessName, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Force-kill if it does not close" IsChecked="{Binding Force}" />
+            </StackPanel>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Border BorderBrush="{StaticResource Border}" BorderThickness="1">
+        <!-- A maximised chromeless window overhangs the screen edges; pad the content back in. -->
+        <Border.Style>
+            <Style TargetType="Border">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                        <Setter Property="Padding" Value="7" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="38" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="250" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Title bar -->
+            <Border Grid.ColumnSpan="2" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,0,0,1">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Button x:Name="SettingsButton" Style="{StaticResource CaptionButton}" Content="&#xE713;" ToolTip="Settings" Click="Settings_Click" />
+                        <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" ToolTip="Minimise" Click="Minimize_Click" />
+                        <Button x:Name="MaxButton" Style="{StaticResource CaptionButton}" Content="&#xE922;" Click="Maximize_Click" />
+                        <Button Style="{StaticResource CaptionButton}" Content="&#xE8BB;" Tag="{StaticResource CloseHover}" Click="Close_Click" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                        <Border Width="16" Height="16" CornerRadius="5" Background="{StaticResource Accent}">
+                            <Path Data="M5,4 L12,8 L5,12 Z" Fill="White" />
+                        </Border>
+                        <TextBlock Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="UltiMacro" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Sidebar: macro list -->
+            <Border Grid.Row="1" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="0,0,1,0">
+                <DockPanel Margin="10,14,10,10">
+                    <TextBlock DockPanel.Dock="Top" Style="{StaticResource Heading}" Text="MACROS" Margin="8,0,0,8" />
+                    <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition />
+                            <RowDefinition />
+                        </Grid.RowDefinitions>
+                        <Button Content="+  New macro" Click="NewMacro_Click" />
+                        <Button Grid.Column="1" Margin="6,0,0,0" Style="{StaticResource DangerButton}" Content="Delete" Click="DeleteMacro_Click" />
+                        <UniformGrid Grid.Row="1" Grid.ColumnSpan="2" Columns="2" Margin="0,6,0,0">
+                            <Button Margin="0,0,3,0" Content="Import…" Click="ImportMacro_Click"
+                                    ToolTip="Add a macro from an .ultimacro file." />
+                            <Button Margin="3,0,0,0" Content="Export…" Click="ExportMacro_Click"
+                                    ToolTip="Save the selected macro and its images into one file." />
+                        </UniformGrid>
+                    </Grid>
+                    <ListBox x:Name="MacroList" Background="Transparent" BorderThickness="0" Padding="0" SelectionChanged="MacroList_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="2,1">
+                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Hotkey}" FontSize="11" Margin="0,2,0,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{StaticResource TextDim}" />
+                                                <Style.Triggers>
+                                                    <Trigger Property="Text" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!-- Shown when no macro is selected -->
+            <StackPanel Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SelectedItem, ElementName=MacroList}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock HorizontalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="No macro selected" />
+                <TextBlock HorizontalAlignment="Center" Margin="0,6,0,0" Foreground="{StaticResource TextDim}"
+                           Text="Create a macro on the left, then add steps or record them." />
+            </StackPanel>
+
+            <!-- Selected macro -->
+            <Grid Grid.Row="1" Grid.Column="1" Margin="18,16,18,16" DataContext="{Binding SelectedItem, ElementName=MacroList}">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SelectedItem, ElementName=MacroList}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Macro settings card -->
+                <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}" BorderThickness="1"
+                        CornerRadius="8" Padding="16,14,16,16">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="190" />
+                            <ColumnDefinition Width="150" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <WrapPanel Grid.Row="2" Grid.ColumnSpan="3">
+                            <StackPanel Orientation="Horizontal" Margin="0,12,26,0">
+                                <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="Hotkey mode" />
+                                <ComboBox Width="92" Margin="8,0,0,0" ItemsSource="{x:Static m:Enums.HotkeyModes}" SelectedItem="{Binding HotkeyMode}"
+                                          ToolTip="Toggle: one press starts, the next stops. Hold: runs for as long as the hotkey's key is held down." />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,26,0">
+                                <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="Target window" />
+                                <TextBox Width="140" Margin="8,0,0,0" Text="{Binding TargetWindow, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Part of a window title. When set, all positions and regions in this macro are measured from that window instead of the screen, so the macro still works after the window moves. Leave empty for screen positions." />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="Start when" />
+                                <ComboBox Width="140" Margin="8,0,6,0" ItemsSource="{x:Static m:Enums.Triggers}" SelectedItem="{Binding Trigger}"
+                                          ToolTip="Starts the macro on its own while UltiMacro is open." />
+                                <TextBox Width="120" Text="{Binding TriggerValue, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="DailyAt: a time such as 08:30. WindowAppears: part of the window title. ImageAppears: an image file name from data\images." />
+                            </StackPanel>
+                        </WrapPanel>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Label}" Margin="0,0,0,4" Text="Name" />
+                            <TextBox FontSize="14" FontWeight="SemiBold" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Margin="10,0">
+                            <TextBlock Style="{StaticResource Label}" Margin="0,0,0,4" Text="Hotkey (click, then press it)" />
+                            <TextBox x:Name="HotkeyBox" FontSize="14" IsReadOnly="True" Cursor="Hand" Text="{Binding Hotkey, Mode=OneWay}"
+                                     ToolTip="Click here and press the key combination. Backspace clears it."
+                                     PreviewKeyDown="HotkeyBox_PreviewKeyDown"
+                                     GotKeyboardFocus="HotkeyBox_GotFocus" LostKeyboardFocus="HotkeyBox_LostFocus" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Style="{StaticResource Label}" Margin="0,0,0,4" Text="Repeat (0 = until stopped)" />
+                            <TextBox FontSize="14" Text="{Binding Repeat, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,14,0,0">
+                            <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="Mouse speed" />
+                            <TextBox Width="70" Margin="8,0,6,0" Text="{Binding MouseSpeed, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="How fast the cursor travels between points, in pixels per second. 0 jumps instantly." />
+                            <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="px/s" />
+                            <TextBlock VerticalAlignment="Center" Margin="28,0,0,0" Foreground="{StaticResource TextDim}" Text="Imperfection" />
+                            <Slider Width="210" Margin="10,0" VerticalAlignment="Center" Minimum="0" Maximum="100"
+                                    IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding Imperfection}"
+                                    ToolTip="0 replays exactly. Higher values vary timing, click aim and the path the mouse takes." />
+                            <TextBlock VerticalAlignment="Center" Width="40" Text="{Binding Imperfection, StringFormat={}{0} %}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Toolbar -->
+                <DockPanel Grid.Row="1" Margin="0,14,0,10" LastChildFill="False">
+                    <TextBlock Style="{StaticResource Heading}" VerticalAlignment="Center" Margin="2,0,14,0" Text="STEPS" />
+                    <Button x:Name="AddStepButton" Content="+  Add step" Click="AddStepButton_Click">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Mouse click" Tag="click" Click="AddStep_Click" />
+                                <MenuItem Header="Mouse move" Tag="move" Click="AddStep_Click" />
+                                <MenuItem Header="Scroll" Tag="scroll" Click="AddStep_Click" />
+                                <MenuItem Header="Key press / combination" Tag="key" Click="AddStep_Click" />
+                                <MenuItem Header="Type text" Tag="text" Click="AddStep_Click" />
+                                <MenuItem Header="Wait" Tag="wait" Click="AddStep_Click" />
+                                <MenuItem Header="Find image on screen" Tag="findImage" Click="AddStep_Click" />
+                                <MenuItem Header="Open app" Tag="launch" Click="AddStep_Click" />
+                                <MenuItem Header="Close app" Tag="closeApp" Click="AddStep_Click" />
+                                <MenuItem Header="Focus window" Tag="focusWindow" Click="AddStep_Click" />
+                                <MenuItem Header="Run another macro" Tag="runMacro" Click="AddStep_Click" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button Margin="6,0,0,0" Content="+  Logic" Click="AddStepButton_Click"
+                            ToolTip="Conditions and loops: If, Else, Loop, Wait until…">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="If … End" Tag="if" Click="AddStep_Click" />
+                                <MenuItem Header="Else" Tag="else" Click="AddStep_Click" />
+                                <MenuItem Header="Loop … End" Tag="loop" Click="AddStep_Click" />
+                                <MenuItem Header="Leave the loop" Tag="break" Click="AddStep_Click" />
+                                <MenuItem Header="End" Tag="end" Click="AddStep_Click" />
+                                <MenuItem Header="Wait until…" Tag="waitUntil" Click="AddStep_Click" />
+                                <MenuItem Header="Stop the macro" Tag="stop" Click="AddStep_Click" />
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button Margin="6,0,0,0" Content="Remove" Click="RemoveStep_Click" />
+                    <Button Margin="6,0,0,0" Padding="10,8" FontFamily="{StaticResource IconFont}" FontSize="10" Content="&#xE70E;" ToolTip="Move up" Click="MoveUp_Click" />
+                    <Button Margin="6,0,0,0" Padding="10,8" FontFamily="{StaticResource IconFont}" FontSize="10" Content="&#xE70D;" ToolTip="Move down" Click="MoveDown_Click" />
+                    <Button Margin="6,0,0,0" Padding="10,8" FontFamily="{StaticResource IconFont}" FontSize="10" Content="&#xE7A7;" ToolTip="Undo the last change to the step list (Ctrl+Z)" Click="Undo_Click" />
+
+                    <Button DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource DangerButton}" Content="■  Stop" Click="Stop_Click" />
+                    <Button DockPanel.Dock="Right" Margin="6,0,0,0" Padding="18,6" Style="{StaticResource PrimaryButton}" Content="▶  Run" Click="Run_Click" />
+                    <Button DockPanel.Dock="Right" x:Name="RecordButton" Content="●  Record" Click="Record_Click" />
+                </DockPanel>
+
+                <!-- Step list + editor -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="300" />
+                    </Grid.ColumnDefinitions>
+                    <ListBox x:Name="StepList" ItemsSource="{Binding Steps}" SelectionMode="Extended" AllowDrop="True"
+                             KeyDown="StepList_KeyDown" Drop="StepList_Drop"
+                             PreviewMouseLeftButtonDown="StepList_PreviewMouseDown" PreviewMouseMove="StepList_PreviewMouseMove">
+                        <ListBox.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Duplicate      Ctrl+D" Click="Duplicate_Click" />
+                                <MenuItem Header="Copy      Ctrl+C" Click="Copy_Click" />
+                                <MenuItem Header="Paste      Ctrl+V" Click="Paste_Click" />
+                                <MenuItem Header="Enable / disable      Ctrl+E" Click="ToggleEnabled_Click" />
+                                <MenuItem Header="Remove      Del" Click="RemoveStep_Click" />
+                                <MenuItem Header="Undo      Ctrl+Z" Click="Undo_Click" />
+                            </ContextMenu>
+                        </ListBox.ContextMenu>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <DockPanel.Style>
+                                        <Style TargetType="DockPanel">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Enabled}" Value="False">
+                                                    <Setter Property="Opacity" Value="0.4" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DockPanel.Style>
+                                    <!-- Indent for steps inside an If or Loop. -->
+                                    <Border DockPanel.Dock="Left" Width="{Binding Indent}" />
+                                    <Border x:Name="Pill" DockPanel.Dock="Left" Width="50" Margin="0,0,11,0" Padding="0,2,0,3" CornerRadius="4"
+                                            Background="{StaticResource Hover}">
+                                        <TextBlock x:Name="PillText" HorizontalAlignment="Center" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextDim}" Text="{Binding Kind}" />
+                                    </Border>
+                                    <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="{Binding Summary}" />
+                                </DockPanel>
+                                <DataTemplate.Triggers>
+                                    <!-- Steps that shape the flow of the macro stand out from the ones that act. -->
+                                    <DataTrigger Binding="{Binding Kind}" Value="If">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Kind}" Value="Else">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Kind}" Value="Loop">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Kind}" Value="End">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Border Grid.Column="1" Margin="14,0,0,0" Padding="16,14,6,14" CornerRadius="8" Background="{StaticResource Surface}"
+                            BorderBrush="{StaticResource Border}" BorderThickness="1">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" LastChildFill="False">
+                                <TextBlock Style="{StaticResource Heading}" VerticalAlignment="Center" Text="STEP SETTINGS" />
+                                <CheckBox DockPanel.Dock="Right" Margin="0,0,10,0" Content="Enabled"
+                                          IsChecked="{Binding SelectedItem.Enabled, ElementName=StepList}"
+                                          ToolTip="Disabled steps stay in the list but are skipped.">
+                                    <CheckBox.Style>
+                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedItem, ElementName=StepList}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </CheckBox.Style>
+                                </CheckBox>
+                            </DockPanel>
+                            <Grid>
+                                <TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,10,0" Text="Select a step to edit it">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource TextDim}" />
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedItem, ElementName=StepList}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ContentControl Margin="0,0,10,0" Focusable="False" Content="{Binding SelectedItem, ElementName=StepList}" />
+                                </ScrollViewer>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- Status bar -->
+            <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{StaticResource Surface}" BorderBrush="{StaticResource Border}"
+                    BorderThickness="0,1,0,0" Padding="14,8">
+                <DockPanel>
+                    <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="Input" Margin="0,0,10,0" />
+                    <ComboBox x:Name="BackendBox" Width="220" SelectionChanged="BackendBox_SelectionChanged">
+                        <ComboBoxItem Content="Software (SendInput)" />
+                        <ComboBoxItem Content="Hardware HID board (USB)" />
+                    </ComboBox>
+                    <StackPanel x:Name="BoardPanel" Orientation="Horizontal" Visibility="Collapsed">
+                        <Ellipse x:Name="BoardDot" Width="8" Height="8" Margin="12,1,6,0" VerticalAlignment="Center" Fill="{StaticResource Danger}" />
+                        <TextBlock x:Name="BoardText" VerticalAlignment="Center" Foreground="{StaticResource TextDim}" Text="No board" />
+                        <Button Margin="10,0,0,0" Padding="10,4" Content="Test board" Click="TestBoard_Click"
+                                ToolTip="Connects to the board and has it nudge the mouse sideways and back." />
+                    </StackPanel>
+                    <Ellipse Width="7" Height="7" Margin="18,1,8,0" VerticalAlignment="Center" Fill="{StaticResource Accent}" />
+                    <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="{StaticResource TextDim}" TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+            </Border>
+
+            <Popup x:Name="SettingsPopup" PlacementTarget="{Binding ElementName=SettingsButton}" Placement="Bottom"
+                   HorizontalOffset="-230" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True"
+                   KeyDown="SettingsPopup_KeyDown">
+                <Border x:Name="SettingsPanel" Width="330" Padding="16,4,16,16" CornerRadius="8" Background="{StaticResource Surface}"
+                        BorderBrush="{StaticResource BorderStrong}" BorderThickness="1" TextElement.Foreground="{StaticResource Text}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Label}" Text="Stop hotkey (click, then press it)" />
+                        <TextBox x:Name="StopHotkeyBox" IsReadOnly="True" Cursor="Hand"
+                                 ToolTip="Stops any running macro or recording."
+                                 PreviewKeyDown="HotkeyBox_PreviewKeyDown"
+                                 GotKeyboardFocus="HotkeyBox_GotFocus" LostKeyboardFocus="HotkeyBox_LostFocus" />
+                        <CheckBox Margin="0,14,0,0" Content="Minimise to the notification area" IsChecked="{Binding MinimizeToTray}"
+                                  ToolTip="A minimised window hides next to the clock. Hotkeys and triggers keep working." />
+                        <CheckBox Margin="0,10,0,0" Content="Show a marker while running or recording" IsChecked="{Binding ShowIndicator}"
+                                  ToolTip="A small label at the top of the screen. It is invisible to image matching." />
+                        <TextBlock Style="{StaticResource Heading}" Margin="0,18,0,0" Text="RECORDING" />
+                        <CheckBox Margin="0,10,0,0" Content="Record mouse movement" IsChecked="{Binding RecordMovement}"
+                                  ToolTip="Off: only clicks, scrolls and keys are recorded, and the mouse travels at the macro's mouse speed." />
+                        <CheckBox Margin="0,10,0,0" Content="Merge typed keys into text steps" IsChecked="{Binding MergeTyping}"
+                                  ToolTip="Letters, digits and spaces typed in a row become one Type text step." />
+                    </StackPanel>
+                </Border>
+            </Popup>
+        </Grid>
+    </Border>
+</Window>
