@@ -8,6 +8,7 @@
   "tags": ["macro", "automation", "hotkeys", "autoclicker", "portable"],
   "keywords": ["record mouse and keyboard", "repeat clicks", "automate repetitive tasks", "global hotkey actions", "auto clicker"],
   "homepage": "https://github.com/Sulpharus/UltiMacro",
+  "iconUrl": "https://raw.githubusercontent.com/Sulpharus/UltiMacro/main/icon.png",
   "source": { "type": "github", "repo": "Sulpharus/UltiMacro", "assetPattern": "^UltiMacro\\.exe$" },
   "install": { "kind": "addon", "launch": "UltiMacro.exe", "runAsAdmin": false }
 }
