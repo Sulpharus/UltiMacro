@@ -49,3 +49,7 @@ dotnet publish src/UltiMacro -c Release -r win-x64 --self-contained -p:PublishSi
 
 `Ctrl+Alt+X` stops any running macro and finishes a recording (change `StopHotkey` in `data\settings.json`).
 A macro's own hotkey toggles it.
+
+## Licence
+
+[PolyForm Noncommercial 1.0.0](LICENSE): free to use, share and modify for personal, educational and other noncommercial purposes. Commercial use is not covered; ask for permission first.
