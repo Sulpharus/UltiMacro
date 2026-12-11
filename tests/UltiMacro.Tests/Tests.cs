@@ -457,6 +457,81 @@ public class RunnerTests
         Assert.Throws<FileNotFoundException>(() => RunWith(new Macro { Steps = { new AdSkipStep { ImagePath = "missing.png" } } }, Open()));
     }
 
+    // ---- When ... run macro (event handlers) ----
+
+    private static WatchStep When(int forMs = 0, int cooldown = 0, bool repeat = false) =>
+        new() { Condition = ConditionKind.WindowOpen, Window = "Popup", MacroName = "H", PollMs = 100, ForMs = forMs, CooldownMs = cooldown, RepeatWhileTrue = repeat };
+
+    private static List<string> RunEvents(Macro main, Func<string, WindowInfo?> windows, params Step[] handler)
+    {
+        var h = new Macro { Name = "H", MouseSpeed = 0 };
+        foreach (var s in handler) h.Steps.Add(s);
+        return RunWith(main, windows, macros: n => n == "H" ? h : null);
+    }
+
+    private static int Escs(List<string> log) => log.Count(l => l == "key+ 1B");
+
+    [Fact]
+    public void Event_handler_runs_once_per_appearance_and_the_main_macro_carries_on()
+    {
+        var main = new Macro { MouseSpeed = 0, Steps = { When(), new WaitStep { Ms = 500 }, new KeyStep { Keys = "Enter" } } };
+        var log = RunEvents(main, Open("Popup"), new KeyStep { Keys = "Esc" });
+        Assert.Equal(1, Escs(log));
+        Assert.Contains("key+ 0D", log); // the main macro's own step still ran
+    }
+
+    [Fact]
+    public void Event_handler_runs_again_for_a_new_appearance()
+    {
+        long start = Environment.TickCount64;
+        // open for 0-250 ms, closed for 250-500 ms, open again after that
+        WindowInfo? Windows(string t)
+        {
+            long ms = Environment.TickCount64 - start;
+            return t == "Popup" && (ms < 250 || ms >= 500) ? new WindowInfo(IntPtr.Zero, 0, 0, 10, 10, true) : null;
+        }
+        var main = new Macro { MouseSpeed = 0, Steps = { When(), new WaitStep { Ms = 900 } } };
+        Assert.Equal(2, Escs(RunEvents(main, Windows, new KeyStep { Keys = "Esc" })));
+    }
+
+    [Fact]
+    public void Event_handler_can_repeat_while_the_event_stays_true()
+    {
+        var main = new Macro { MouseSpeed = 0, Steps = { When(cooldown: 100, repeat: true), new WaitStep { Ms = 600 } } };
+        Assert.True(Escs(RunEvents(main, Open("Popup"), new KeyStep { Keys = "Esc" })) >= 3);
+    }
+
+    [Fact]
+    public void Event_handler_waits_for_the_event_to_last_long_enough()
+    {
+        Macro With(int waitMs) => new() { MouseSpeed = 0, Steps = { When(forMs: 400), new WaitStep { Ms = waitMs } } };
+        Assert.Equal(0, Escs(RunEvents(With(200), Open("Popup"), new KeyStep { Keys = "Esc" })));
+        Assert.Equal(1, Escs(RunEvents(With(800), Open("Popup"), new KeyStep { Keys = "Esc" })));
+    }
+
+    [Fact]
+    public void A_stop_step_in_a_handler_ends_the_whole_run()
+    {
+        var main = new Macro { MouseSpeed = 0, Steps = { When(), new WaitStep { Ms = 400 }, new KeyStep { Keys = "Enter" } } };
+        Assert.DoesNotContain("key+ 0D", RunEvents(main, Open("Popup"), new StopStep()));
+    }
+
+    [Fact]
+    public void Event_handler_stop_step_removes_handlers()
+    {
+        int looks = 0; // the popup shows up only after the first look, which comes before the stop step
+        WindowInfo? Windows(string t) => t == "Popup" && looks++ > 0 ? new WindowInfo(IntPtr.Zero, 0, 0, 10, 10, true) : null;
+        var main = new Macro { MouseSpeed = 0, Steps = { When(), new WatchStep { Stop = true }, new WaitStep { Ms = 400 } } };
+        Assert.Equal(0, Escs(RunEvents(main, Windows, new KeyStep { Keys = "Esc" })));
+    }
+
+    [Fact]
+    public void Event_handler_with_an_unknown_macro_is_reported_at_its_step()
+    {
+        var main = new Macro { Steps = { new WatchStep { Condition = ConditionKind.WindowOpen, Window = "x", MacroName = "Nope" } } };
+        Assert.Throws<InvalidOperationException>(() => RunWith(main, Open(), macros: _ => null));
+    }
+
     [Fact]
     public void Missing_image_stops_macro_when_configured()
     {
@@ -612,6 +687,8 @@ public class StoreTests
                     new EndStep(), new EndStep(), new FocusWindowStep { Window = "Mail" }, new RunMacroStep { MacroName = "Other" },
                     new AdSkipStep { ImagePath = "a.png;b.png", CloseAfterMs = 5000, Action = AdAction.PressKey, Keys = "Esc", RegionW = 9, RegionH = 9 },
                     new AdSkipStep { Stop = true },
+                    new WatchStep { Condition = ConditionKind.ImageVisible, ImagePath = "a.png", MacroName = "Other", ForMs = 300, RepeatWhileTrue = true },
+                    new WatchStep { Stop = true },
                     new StopStep { Enabled = false },
                 },
             });

@@ -61,8 +61,12 @@ public sealed class MacroRunner
             cursor ?? RealCursor, new Humanizer(macro.Imperfection, random), macro.MouseSpeed,
             findWindow ?? WindowFinder.Find, macros ?? (_ => null), macro.TargetWindow);
         try { run.RunMacro(macro, onStep, forever ? 0 : macro.Repeat); }
+        catch (StopRun) { } // an event handler ran a Stop step
         finally { input.ReleaseAll(); }
     }
+
+    /// <summary>Thrown to end the whole run from inside an event handler.</summary>
+    private sealed class StopRun : Exception;
 
     private static (int X, int Y) RealCursor()
     {
@@ -81,6 +85,8 @@ public sealed class MacroRunner
         private readonly Dictionary<AdSkipStep, Watch> _watches = new();
         private int _held;
         private bool _inGuard;
+        // Event handlers ("When ... run macro"): the armed ones with their per-appearance state.
+        private readonly Dictionary<WatchStep, Event> _events = new();
 
         /// <summary>Runs a macro's step list <paramref name="repeat"/> times (0 = until stopped). False ends the whole run.</summary>
         public bool RunMacro(Macro macro, Action<int>? onStep, int repeat)
@@ -233,6 +239,11 @@ public sealed class MacroRunner
                 case AdSkipStep s:
                     if (s.Stop) _watches.Clear();
                     else Arm(s);
+                    break;
+
+                case WatchStep s:
+                    if (s.Stop) _events.Clear();
+                    else ArmEvent(s);
                     break;
 
                 case LaunchStep s:
@@ -409,7 +420,7 @@ public sealed class MacroRunner
         /// </summary>
         private void CheckGuards()
         {
-            if (_watches.Count == 0 || _inGuard || _held > 0) return;
+            if ((_watches.Count == 0 && _events.Count == 0) || _inGuard || _held > 0) return;
             long now = Environment.TickCount64;
             foreach (var w in _watches.Values.Where(w => now >= w.NextPoll).ToList())
             {
@@ -418,6 +429,47 @@ public sealed class MacroRunner
                 try { Poll(w, now); }
                 finally { _inGuard = false; }
             }
+            foreach (var e in _events.Values.Where(e => now >= e.NextPoll).ToList())
+            {
+                e.NextPoll = now + Math.Max(100, e.Step.PollMs);
+                _inGuard = true;
+                try { PollEvent(e, now); }
+                finally { _inGuard = false; }
+            }
+        }
+
+        // ---- Event handlers: "When ... run macro" -----------------------------------------
+
+        private sealed class Event(WatchStep step)
+        {
+            public readonly WatchStep Step = step;
+            public long NextPoll, TrueSince = -1, LastRun = long.MinValue / 2;
+            public bool Handled; // the handler already ran for this appearance
+        }
+
+        private void ArmEvent(WatchStep s)
+        {
+            if (_events.ContainsKey(s)) return; // the macro looped back: keep the state
+            if (macros(s.MacroName) == null)
+                throw new InvalidOperationException($"When-handler: macro \"{s.MacroName}\" not found.");
+            if (s.UsesImage) Needle(s.ImagePath); // report a missing image here, not at a random moment later
+            _events[s] = new Event(s);
+        }
+
+        private void PollEvent(Event e, long now)
+        {
+            var s = e.Step;
+            if (!Test(s)) { e.TrueSince = -1; e.Handled = false; return; } // gone: the next appearance counts as new
+            if (e.TrueSince < 0) e.TrueSince = now;
+            if (now - e.TrueSince < s.ForMs) return;
+            if (e.Handled && !s.RepeatWhileTrue) return;
+            if (now - e.LastRun < s.CooldownMs) return;
+            e.Handled = true;
+            if (_nesting >= 16) throw new InvalidOperationException("Macros call each other too deeply (a handler may be running itself).");
+            var handler = macros(s.MacroName) ?? throw new InvalidOperationException($"Macro \"{s.MacroName}\" not found.");
+            _nesting++;
+            try { if (!RunMacro(handler, null, Math.Max(1, handler.Repeat))) throw new StopRun(); }
+            finally { _nesting--; e.LastRun = Environment.TickCount64; }
         }
 
         private void Poll(Watch w, long now)
@@ -457,7 +509,7 @@ public sealed class MacroRunner
         /// <summary>A sleep that lets Auto ad skip look at the screen now and then, for waits where the macro is just idling.</summary>
         private void IdleSleep(int ms)
         {
-            if (_watches.Count == 0) { Sleep(ms); return; }
+            if (_watches.Count == 0 && _events.Count == 0) { Sleep(ms); return; }
             var clock = Stopwatch.StartNew();
             while (true)
             {

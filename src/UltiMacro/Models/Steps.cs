@@ -74,6 +74,7 @@ public interface IHasPosition
 [JsonDerivedType(typeof(FocusWindowStep), "focusWindow")]
 [JsonDerivedType(typeof(RunMacroStep), "runMacro")]
 [JsonDerivedType(typeof(AdSkipStep), "adSkip")]
+[JsonDerivedType(typeof(WatchStep), "watch")]
 public abstract class Step : Observable
 {
     private bool _enabled = true; private int _indent;
@@ -251,6 +252,32 @@ public sealed class AdSkipStep : ImageStep
             return $"Auto ad skip ({n} image{(n == 1 ? "" : "s")}): {what} {when}";
         }
     }
+}
+
+/// <summary>
+/// Macro block "When … run macro": an event handler. From this step on, whenever its condition becomes true
+/// (an image or window appears, a pixel changes colour...) the named macro runs as a sub-loop, then the main macro carries on.
+/// Like Auto ad skip it only acts while the main macro is idle. A second step with <see cref="Stop"/> set removes all handlers.
+/// </summary>
+public sealed class WatchStep : ConditionStep
+{
+    [JsonIgnore] public override string Kind => "When";
+    private bool _stop, _repeat; private string _macro = "";
+    private int _for, _poll = 1000, _cooldown = 5000;
+
+    public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    /// <summary>Macro that handles the event.</summary>
+    public string MacroName { get => _macro; set => Set(ref _macro, value); }
+    /// <summary>The condition must have held this long before the handler runs (0 = at once).</summary>
+    public int ForMs { get => _for; set => Set(ref _for, value); }
+    public int PollMs { get => _poll; set => Set(ref _poll, value); }
+    /// <summary>Minimum time between two runs of the handler.</summary>
+    public int CooldownMs { get => _cooldown; set => Set(ref _cooldown, value); }
+    /// <summary>Run again every cooldown while the condition stays true; otherwise once per appearance.</summary>
+    public bool RepeatWhileTrue { get => _repeat; set => Set(ref _repeat, value); }
+
+    [JsonIgnore] public override string Summary => Stop ? "Stop all event handlers"
+        : $"When {Describe()}{(ForMs > 0 ? $" for {ForMs} ms" : "")}: run \"{MacroName}\"";
 }
 
 public sealed class ClickStep : Step, IHasPosition

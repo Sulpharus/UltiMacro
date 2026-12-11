@@ -17,5 +17,11 @@ public static class BlockCatalog
         new("Auto ad skip: stop watching",
             "Ends the watching started by an earlier Auto ad skip step. Without it, watching lasts until the macro ends.",
             () => new Step[] { new AdSkipStep { Stop = true } }),
+        new("When something happens: run a macro",
+            "An event handler. Watches for an image or window to appear (or a pixel to change) and runs a macro of yours as a sub-loop, then carries on. Use it for popups, error screens, anything unpredictable.",
+            () => new Step[] { new WatchStep { Condition = ConditionKind.ImageVisible } }),
+        new("When: stop all handlers",
+            "Removes every When handler armed earlier in this run.",
+            () => new Step[] { new WatchStep { Stop = true } }),
     };
 }

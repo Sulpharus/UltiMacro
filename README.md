@@ -65,6 +65,23 @@ a click, a held-down drag, a replayed mouse path or typing, so a long recorded p
 interrupted; put a short Wait after one if you want ads handled in between. It matches pixels, so capture the image
 at the same zoom, scale and theme you run the macro in. It closes an ad after it has appeared; it does not block ads.
 
+#### When something happens: run a macro
+
+An event handler, for anything unpredictable (popups, error screens, a dialog that sometimes shows up). Put the
+reaction in its own macro, then add **When something happens: run a macro** to the main one and pick that macro.
+From that step on, whenever the event happens (an image or window appears or disappears, a pixel changes colour)
+the handler macro runs as a sub-loop and the main macro carries on afterwards. A handler macro can itself be
+an Auto ad skip setup, a few clicks, or anything else.
+
+- By default it runs once per appearance and re-arms when the event has gone. Tick **Run again while it is still
+  true** to repeat it, with the pause you set between runs.
+- **It must have lasted (ms)** makes it wait until the event has been there that long, for things that need to play
+  out first.
+- Like Auto ad skip it only looks while the macro is idle, and never during a held drag.
+- A **Stop** step inside the handler macro ends the whole run, which is handy for "if the error screen shows up,
+  give up". **When: stop all handlers** removes every handler.
+- Handlers don't run inside other handlers, and a missing macro or image is reported at the step.
+
 To add a block of your own, add an entry to `Engine/BlockCatalog.cs`; a block that needs behaviour while a macro runs
 also needs a step class in `Models/Steps.cs` and a case in `Engine/MacroRunner.cs`.
 

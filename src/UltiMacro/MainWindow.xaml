@@ -199,6 +199,37 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <!-- Macro block: When ... run macro (event handler). -->
+        <DataTemplate DataType="{x:Type m:WatchStep}">
+            <StackPanel>
+                <TextBlock x:Name="StopNote" Visibility="Collapsed" Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Removes every When handler armed earlier in this run. After this point events are ignored." />
+                <StackPanel x:Name="WatchSettings">
+                    <TextBlock Style="{StaticResource Label}" Text="Macro to run when it happens" />
+                    <ComboBox ItemsSource="{Binding Macros, Source={x:Static local:App.Store}}" DisplayMemberPath="Name"
+                              SelectedValuePath="Name" SelectedValue="{Binding MacroName}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Event" />
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ConditionEditor}" />
+                    <TextBlock Style="{StaticResource Label}" Text="It must have lasted (ms, 0 = react at once)" />
+                    <TextBox Text="{Binding ForMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Check every (ms), and minimum pause between runs (ms)" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Width="80" Text="{Binding PollMs, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Width="96" Margin="6,0,0,0" Text="{Binding CooldownMs, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <CheckBox Margin="0,14,0,0" Content="Run again while it is still true" IsChecked="{Binding RepeatWhileTrue}" />
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                               Text="From this step until the macro ends or a When stop step, the run watches for the event and runs the macro as a sub-loop, then carries on. Only checked while the macro is idle. A Stop step in the handler ends the whole run." />
+                </StackPanel>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Stop}" Value="True">
+                    <Setter TargetName="StopNote" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="WatchSettings" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <!-- One editor per step type; shown for the selected step. -->
         <DataTemplate DataType="{x:Type m:ClickStep}">
             <StackPanel>
@@ -597,6 +628,10 @@
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Kind}" Value="Ads">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Kind}" Value="When">
                                         <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>
