@@ -9,8 +9,24 @@ public static class ImageMatcher
     /// </summary>
     public static (int X, int Y)? Find(PixelBuffer hay, PixelBuffer needle, int tolerance, double maxMismatch = 0.02)
     {
+        foreach (var hit in Matches(hay, needle, tolerance, maxMismatch)) return hit;
+        return null;
+    }
+
+    /// <summary>Every non-overlapping place the needle appears, top to bottom and left to right.</summary>
+    public static List<(int X, int Y)> FindAll(PixelBuffer hay, PixelBuffer needle, int tolerance, double maxMismatch = 0.02)
+    {
+        var hits = new List<(int X, int Y)>();
+        foreach (var hit in Matches(hay, needle, tolerance, maxMismatch))
+            if (!hits.Any(p => Math.Abs(p.X - hit.X) < needle.Width && Math.Abs(p.Y - hit.Y) < needle.Height))
+                hits.Add(hit);
+        return hits;
+    }
+
+    private static IEnumerable<(int X, int Y)> Matches(PixelBuffer hay, PixelBuffer needle, int tolerance, double maxMismatch)
+    {
         int W = hay.Width, H = hay.Height, w = needle.Width, h = needle.Height;
-        if (w == 0 || h == 0 || w > W || h > H) return null;
+        if (w == 0 || h == 0 || w > W || h > H) yield break;
         byte[] hp = hay.Data, np = needle.Data;
         int budget = (int)(w * h * maxMismatch);
 
@@ -35,9 +51,8 @@ public static class ImageMatcher
                 for (int tx = 0; tx < w; tx++, hi += 4, ni += 4)
                     if (!Close(hp, hi, np, ni, tolerance) && ++misses > budget) break;
             }
-            if (misses <= budget) return (x, y);
+            if (misses <= budget) yield return (x, y);
         }
-        return null;
     }
 
     private static bool Close(byte[] a, int ai, byte[] b, int bi, int tol) =>

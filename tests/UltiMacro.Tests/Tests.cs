@@ -532,6 +532,154 @@ public class RunnerTests
         Assert.Throws<InvalidOperationException>(() => RunWith(main, Open(), macros: _ => null));
     }
 
+    // ---- Further blocks: stable, popups, keep-alive, click all, recovery, watchdog, notify ----
+
+    private static List<string> RunFull(Macro macro, Func<string, WindowInfo?> windows, Func<PixelBuffer>? capture = null,
+        Action<WindowInfo>? close = null, Action<string, string, bool, bool>? notify = null, string dir = "")
+    {
+        var input = new FakeInput();
+        MacroRunner.Execute(macro, input, CancellationToken.None, capture: capture, imageDir: dir, cursor: () => (0, 0),
+            findWindow: windows, closeWindow: close, notify: notify);
+        return input.Log;
+    }
+
+    private static Func<PixelBuffer> Noise()
+    {
+        var rng = new Random(5);
+        return () => { var d = new byte[32 * 24 * 4]; rng.NextBytes(d); return new PixelBuffer(32, 24, d); };
+    }
+
+    private static Func<PixelBuffer> Still()
+    {
+        var d = new byte[32 * 24 * 4];
+        new Random(6).NextBytes(d);
+        var shot = new PixelBuffer(32, 24, d);
+        return () => shot;
+    }
+
+    [Fact]
+    public void Wait_for_page_ready_returns_when_the_screen_is_still_and_times_out_while_it_changes()
+    {
+        Macro Wait(bool stop) => new() { Steps = { new StableStep { StillMs = 300, TimeoutMs = 800, StopIfTimeout = stop }, new KeyStep { Keys = "Enter" } } };
+        Assert.Contains("key+ 0D", RunFull(Wait(true), Open(), Still()));
+        Assert.DoesNotContain("key+ 0D", RunFull(Wait(true), Open(), Noise()));   // never settles: the macro stops
+        Assert.Contains("key+ 0D", RunFull(Wait(false), Open(), Noise()));        // carry on after the timeout
+    }
+
+    [Fact]
+    public void Watchdog_ends_the_run_when_the_screen_stops_changing()
+    {
+        Macro Dog() => new() { Steps = { new WatchdogStep { StuckAfterMs = 400, PollMs = 100 }, new WaitStep { Ms = 1500 } } };
+        var e = Assert.Throws<InvalidOperationException>(() => RunFull(Dog(), Open(), Still()));
+        Assert.StartsWith("Watchdog", e.Message);
+        RunFull(Dog(), Open(), Noise()); // a screen that keeps changing is fine
+    }
+
+    [Fact]
+    public void Watchdog_stop_step_ends_the_watching()
+    {
+        var m = new Macro { Steps = { new WatchdogStep { StuckAfterMs = 300, PollMs = 100 }, new WatchdogStep { Stop = true }, new WaitStep { Ms = 800 } } };
+        RunFull(m, Open(), Still());
+    }
+
+    [Fact]
+    public void Popup_closer_closes_matching_windows_and_gives_up_after_the_attempt_limit()
+    {
+        Macro With(int tries, int cooldown) => new()
+        {
+            Steps = { new PopupStep { Titles = "Popup; Other", PollMs = 100, MaxTries = tries, CooldownMs = cooldown }, new WaitStep { Ms = 700 } },
+        };
+        var closed = new List<WindowInfo>();
+        RunFull(With(1, 0), Open("Popup"), close: closed.Add);
+        Assert.Single(closed);
+        closed.Clear();
+        RunFull(With(3, 100), Open("Popup"), close: closed.Add);
+        Assert.Equal(3, closed.Count);
+    }
+
+    [Fact]
+    public void Popup_closer_waits_for_the_delay_and_reports_a_missing_title()
+    {
+        int closes = 0;
+        var m = new Macro { Steps = { new PopupStep { Titles = "Popup", CloseAfterMs = 500, PollMs = 100 }, new WaitStep { Ms = 250 } } };
+        RunFull(m, Open("Popup"), close: _ => closes++);
+        Assert.Equal(0, closes);
+        Assert.Throws<InvalidOperationException>(() => RunFull(new Macro { Steps = { new PopupStep() } }, Open()));
+    }
+
+    [Fact]
+    public void Keep_alive_nudges_the_mouse_or_presses_a_key_at_intervals()
+    {
+        var nudge = RunFull(new Macro { Steps = { new KeepAliveStep { EveryMs = 200 }, new WaitStep { Ms = 700 } } }, Open());
+        Assert.True(nudge.Count(l => l == "move 1,0") >= 2);
+        Assert.Contains("move 0,0", nudge); // and back again
+        var key = RunFull(new Macro { Steps = { new KeepAliveStep { EveryMs = 200, Action = AliveAction.PressKey, Keys = "Shift" }, new WaitStep { Ms = 500 } } }, Open());
+        Assert.Contains("key+ 10", key);
+        Assert.DoesNotContain("move 1,0", RunFull(new Macro { Steps = { new KeepAliveStep { EveryMs = 200 }, new KeepAliveStep { Stop = true }, new WaitStep { Ms = 500 } } }, Open()));
+    }
+
+    [Fact]
+    public void Click_every_match_clicks_each_spot_top_to_bottom()
+    {
+        var (shot, dir) = AdScreen(); // one 8x6 patch at 40,30
+        try
+        {
+            var data = (byte[])shot.Data.Clone();
+            var patch = shot.Crop(40, 30, 8, 6);
+            for (int row = 0; row < 6; row++) Buffer.BlockCopy(patch.Data, row * 8 * 4, data, ((5 + row) * 64 + 10) * 4, 8 * 4); // a copy at 10,5
+            var screen = new PixelBuffer(64, 48, data);
+            var m = new Macro { MouseSpeed = 0, Steps = { new ClickAllStep { ImagePath = "ad.png", Tolerance = 0, PauseMs = 0, AttemptsPerSpot = 1, RestoreCursor = false } } };
+            var log = RunFull(m, Open(), () => screen, dir: dir);
+            Assert.Equal(new[] { "move 14,8", "down Left", "up Left", "move 44,33", "down Left", "up Left", "release" }, log);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Click_every_match_follows_items_that_vanish_when_clicked()
+    {
+        var (shot, dir) = AdScreen();
+        try
+        {
+            int looks = 0; // present for the first three looks, then gone: capture, click, capture-after, capture, click, ...
+            var m = new Macro { MouseSpeed = 0, Steps = { new ClickAllStep { ImagePath = "ad.png", Tolerance = 0, PauseMs = 0, RestoreCursor = false, MaxClicks = 10 } } };
+            // Items that go away change the spot, so they never count as stuck: it keeps clicking until nothing matches.
+            var log = RunFull(m, Open(), () => ++looks <= 4 ? (looks % 2 == 1 ? shot : Blank()) : Blank(), dir: dir);
+            Assert.Equal(2, log.Count(l => l == "down Left"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Error_recovery_restarts_the_macro_up_to_the_limit()
+    {
+        RecoverStep Rec(bool restart) => new() { Condition = ConditionKind.WindowOpen, Window = "Err", WaitMs = 0, CooldownMs = 0, PollMs = 100, RestartMacro = restart, MaxRestarts = 2 };
+        var e = Assert.Throws<InvalidOperationException>(() =>
+            RunFull(new Macro { Steps = { Rec(true), new WaitStep { Ms = 600 } } }, Open("Err")));
+        Assert.Contains("Gave up after 2 restarts", e.Message);
+        // Without a restart it just carries on, once.
+        Assert.Contains("key+ 0D", RunFull(new Macro { Steps = { Rec(false), new WaitStep { Ms = 300 }, new KeyStep { Keys = "Enter" } } }, Open("Err")));
+    }
+
+    [Fact]
+    public void Error_recovery_runs_the_macro_again_from_the_top_once_the_error_has_gone()
+    {
+        long start = Environment.TickCount64; // the error shows for the first 250 ms only
+        WindowInfo? Windows(string t) => t == "Err" && Environment.TickCount64 - start < 250 ? new WindowInfo(IntPtr.Zero, 0, 0, 10, 10, true) : null;
+        var rec = new RecoverStep { Condition = ConditionKind.WindowOpen, Window = "Err", WaitMs = 300, PollMs = 100, MaxRestarts = 3 }; // the wait is the app's start-up time
+        var log = RunFull(new Macro { Steps = { new KeyStep { Keys = "Tab" }, rec, new WaitStep { Ms = 500 } } }, Windows);
+        Assert.Equal(2, log.Count(l => l == "key+ 09")); // the first step ran again after the restart
+    }
+
+    [Fact]
+    public void Notify_step_calls_the_notifier()
+    {
+        var seen = new List<string>();
+        RunFull(new Macro { Steps = { new NotifyStep { Title = "T", Message = "Done", Sound = false } } }, Open(),
+            notify: (t, m, toast, sound) => seen.Add($"{t}|{m}|{toast}|{sound}"));
+        Assert.Equal(new[] { "T|Done|True|False" }, seen);
+    }
+
     [Fact]
     public void Missing_image_stops_macro_when_configured()
     {
@@ -689,6 +837,11 @@ public class StoreTests
                     new AdSkipStep { Stop = true },
                     new WatchStep { Condition = ConditionKind.ImageVisible, ImagePath = "a.png", MacroName = "Other", ForMs = 300, RepeatWhileTrue = true },
                     new WatchStep { Stop = true },
+                    new RecoverStep { Condition = ConditionKind.WindowOpen, Window = "Err", ProcessName = "app", Path = "C:\\app.exe", MaxRestarts = 2 },
+                    new StableStep { StillMs = 500, RegionW = 5, RegionH = 5 }, new PopupStep { Titles = "A;B", CloseAfterMs = 100 },
+                    new KeepAliveStep { EveryMs = 5000, Action = AliveAction.PressKey, Keys = "Shift" }, new KeepAliveStep { Stop = true },
+                    new ClickAllStep { ImagePath = "a.png", MaxClicks = 3 }, new WatchdogStep { StuckAfterMs = 9000 },
+                    new NotifyStep { Message = "hi", Sound = false }, new AdSkipStep { Title = "Dismiss banners", ImagePath = "x.png" },
                     new StopStep { Enabled = false },
                 },
             });

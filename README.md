@@ -82,6 +82,32 @@ an Auto ad skip setup, a few clicks, or anything else.
   give up". **When: stop all handlers** removes every handler.
 - Handlers don't run inside other handlers, and a missing macro or image is reported at the step.
 
+#### More blocks
+
+All of these are in the **+ Blocks** menu. The ones that watch the screen or windows work like Auto ad skip: they act
+only while the macro is idle, never during a held drag, and have a matching stop step where it makes sense.
+
+- **Retry until success** inserts a counted loop with an If/Break inside. Put your steps between the Loop and the If,
+  and set the If to whatever means success.
+- **Wait for page ready** waits until the screen, or a region you pick, has stopped changing for a set time (with a
+  timeout). Choose a region without clocks or animations for a steadier result.
+- **Dismiss cookie banners** is Auto ad skip with banner-friendly defaults: capture the Reject or Close button once.
+  Stop it with Auto ad skip: stop watching.
+- **Auto-close popup windows** asks windows to close by part of their title (`Update; Rate us`), at once or after a delay,
+  with an attempt limit. A window that asks to save first stays open. Use specific titles: a title that also matches
+  your own work window will close it.
+- **Keep session alive** nudges the mouse a pixel and back, or presses a harmless key such as Shift, at an interval, so
+  idle timeouts and screen savers don't kick in during a long run.
+- **Click every match** clicks every place an image shows up, top to bottom, looking again after each click so lists
+  that shift up are handled. A click that changes nothing counts against that spot, and after that many it is skipped.
+- **Error recovery** is a When handler with the reaction built in: on an error image or window it closes a process,
+  starts a program again, waits for it to come up, and runs the macro again from its first step, up to a restart limit
+  so a permanent fault can't loop forever.
+- **Stuck watchdog** ends the run with an error if the screen (or region) hasn't changed for too long. A deliberately
+  long wait on a still screen counts as stuck, so set the time above your longest wait or stop the watchdog before it.
+- **Notify when done** shows a tray notification and/or plays a sound. Put it at the end of a macro, or inside a
+  handler macro to hear about errors.
+
 To add a block of your own, add an entry to `Engine/BlockCatalog.cs`; a block that needs behaviour while a macro runs
 also needs a step class in `Models/Steps.cs` and a case in `Engine/MacroRunner.cs`.
 

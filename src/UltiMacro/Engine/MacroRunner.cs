@@ -12,6 +12,9 @@ public sealed class MacroRunner
     public Macro? Current { get; private set; }
     public bool IsRunning => Current != null;
 
+    /// <summary>Shows a Notify step: title, message, whether to pop up a notification, whether to play a sound. Set by the window.</summary>
+    public Action<string, string, bool, bool>? Notifier { get; set; }
+
     /// <summary>Raised on a worker thread with the index of the step about to run.</summary>
     public event Action<Macro, int>? StepStarted;
     /// <summary>Raised on a worker thread when a run ends, with a status message.</summary>
@@ -30,7 +33,7 @@ public sealed class MacroRunner
             try
             {
                 Execute(macro, input, cts.Token, i => StepStarted?.Invoke(macro, i), imageDir: imageDir,
-                    macros: macros, forever: forever);
+                    macros: macros, forever: forever, notify: Notifier);
             }
             catch (OperationCanceledException) { message = "Stopped"; }
             catch (Exception e) { message = "Error: " + e.Message; }
@@ -54,19 +57,36 @@ public sealed class MacroRunner
     public static void Execute(Macro macro, IInputBackend input, CancellationToken ct,
         Action<int>? onStep = null, Func<PixelBuffer>? capture = null, string imageDir = "",
         Func<(int X, int Y)>? cursor = null, Random? random = null,
-        Func<string, WindowInfo?>? findWindow = null, Func<string, Macro?>? macros = null, bool forever = false)
+        Func<string, WindowInfo?>? findWindow = null, Func<string, Macro?>? macros = null, bool forever = false,
+        Action<WindowInfo>? closeWindow = null, Action<string, string, bool, bool>? notify = null)
     {
         if (macro.Steps.Count == 0) return;
         var run = new Run(input, ct, capture ?? ScreenCapture.CaptureVirtualScreen, imageDir,
             cursor ?? RealCursor, new Humanizer(macro.Imperfection, random), macro.MouseSpeed,
-            findWindow ?? WindowFinder.Find, macros ?? (_ => null), macro.TargetWindow);
-        try { run.RunMacro(macro, onStep, forever ? 0 : macro.Repeat); }
-        catch (StopRun) { } // an event handler ran a Stop step
+            findWindow ?? WindowFinder.Find, macros ?? (_ => null), macro.TargetWindow,
+            closeWindow ?? (w => WindowFinder.Close(w.Handle)), notify);
+        try
+        {
+            for (int restarts = 0; ; restarts++)
+            {
+                try { run.RunMacro(macro, onStep, forever ? 0 : macro.Repeat); break; }
+                catch (StopRun) { break; } // an event handler ran a Stop step
+                catch (RestartRun r) // Error recovery asked for a fresh start
+                {
+                    if (restarts >= r.Max) throw new InvalidOperationException($"Gave up after {r.Max} restart{(r.Max == 1 ? "" : "s")}.");
+                    input.ReleaseAll();
+                    run.Reset();
+                }
+            }
+        }
         finally { input.ReleaseAll(); }
     }
 
     /// <summary>Thrown to end the whole run from inside an event handler.</summary>
     private sealed class StopRun : Exception;
+
+    /// <summary>Thrown by Error recovery to run the whole macro again from its first step.</summary>
+    private sealed class RestartRun(int max) : Exception { public int Max { get; } = max; }
 
     private static (int X, int Y) RealCursor()
     {
@@ -77,7 +97,8 @@ public sealed class MacroRunner
     /// <summary>State shared by the steps of one macro run.</summary>
     private sealed class Run(IInputBackend input, CancellationToken ct, Func<PixelBuffer> capture, string imageDir,
         Func<(int X, int Y)> cursor, Humanizer human, int mouseSpeed,
-        Func<string, WindowInfo?> findWindow, Func<string, Macro?> macros, string targetWindow)
+        Func<string, WindowInfo?> findWindow, Func<string, Macro?> macros, string targetWindow,
+        Action<WindowInfo> closeWindow, Action<string, string, bool, bool>? notify)
     {
         private readonly Dictionary<string, PixelBuffer> _needles = new();
         private int _nesting;
@@ -87,6 +108,18 @@ public sealed class MacroRunner
         private bool _inGuard;
         // Event handlers ("When ... run macro"): the armed ones with their per-appearance state.
         private readonly Dictionary<WatchStep, Event> _events = new();
+        // The other blocks that look at the screen now and then.
+        private readonly Dictionary<PopupStep, PopupWatch> _popups = new();
+        private readonly Dictionary<KeepAliveStep, Alive> _alive = new();
+        private readonly Dictionary<WatchdogStep, Dog> _dogs = new();
+        private bool AnyGuards => _watches.Count + _events.Count + _popups.Count + _alive.Count + _dogs.Count > 0;
+
+        /// <summary>Forgets every armed watcher, for a restart from the first step.</summary>
+        public void Reset()
+        {
+            _watches.Clear(); _events.Clear(); _popups.Clear(); _alive.Clear(); _dogs.Clear();
+            _held = 0; _inGuard = false; _nesting = 0;
+        }
 
         /// <summary>Runs a macro's step list <paramref name="repeat"/> times (0 = until stopped). False ends the whole run.</summary>
         public bool RunMacro(Macro macro, Action<int>? onStep, int repeat)
@@ -246,20 +279,55 @@ public sealed class MacroRunner
                     else ArmEvent(s);
                     break;
 
+                case StableStep s:
+                    return WaitStable(s);
+
+                case PopupStep s:
+                    if (s.Stop) _popups.Clear();
+                    else if (s.TitleList.Length == 0) throw new InvalidOperationException("Popup closer has no window title yet.");
+                    else _popups.TryAdd(s, new PopupWatch(s));
+                    break;
+
+                case KeepAliveStep s:
+                    if (s.Stop) _alive.Clear();
+                    else ArmAlive(s);
+                    break;
+
+                case ClickAllStep s:
+                    ClickAll(s);
+                    break;
+
+                case WatchdogStep s:
+                    if (s.Stop) _dogs.Clear();
+                    else _dogs.TryAdd(s, new Dog(s, Environment.TickCount64));
+                    break;
+
+                case NotifyStep s:
+                    notify?.Invoke(s.Title, s.Message, s.Toast, s.Sound);
+                    break;
+
                 case LaunchStep s:
-                    Process.Start(new ProcessStartInfo(s.Path, s.Arguments) { UseShellExecute = true })?.Dispose();
+                    Launch(s.Path, s.Arguments);
                     break;
 
                 case CloseAppStep s:
-                    foreach (var p in Process.GetProcessesByName(s.ProcessName))
-                        using (p)
-                        {
-                            p.CloseMainWindow();
-                            if (s.Force && !p.WaitForExit(3000)) p.Kill();
-                        }
+                    CloseProcess(s.ProcessName, s.Force);
                     break;
             }
             return true;
+        }
+
+        private static void Launch(string path, string args) =>
+            Process.Start(new ProcessStartInfo(path, args) { UseShellExecute = true })?.Dispose();
+
+        private static void CloseProcess(string name, bool force)
+        {
+            foreach (var p in Process.GetProcessesByName(name))
+                using (p)
+                {
+                    p.CloseMainWindow();
+                    if (force && !p.WaitForExit(3000)) p.Kill();
+                }
         }
 
         /// <summary>Screen position that the macro's coordinates are measured from.</summary>
@@ -313,21 +381,45 @@ public sealed class MacroRunner
         /// <summary>Looks for <paramref name="needle"/> on an already captured screen, within the step's region.</summary>
         private (int X, int Y)? Locate(ImageStep s, PixelBuffer needle, PixelBuffer screen)
         {
-            var hay = screen;
-            int left = 0, top = 0;
-            if (s.RegionW > 0 && s.RegionH > 0)
-            {
-                var o = Origin();
-                left = Math.Max(0, s.RegionX + o.X - screen.OriginX);
-                top = Math.Max(0, s.RegionY + o.Y - screen.OriginY);
-                int right = Math.Min(screen.Width, s.RegionX + o.X - screen.OriginX + s.RegionW);
-                int bottom = Math.Min(screen.Height, s.RegionY + o.Y - screen.OriginY + s.RegionH);
-                if (right - left < needle.Width || bottom - top < needle.Height) return null;
-                hay = screen.Crop(left, top, right - left, bottom - top);
-            }
+            if (Slice(s, screen, needle.Width, needle.Height) is not { } slice) return null;
+            var (hay, left, top) = slice;
             return ImageMatcher.Find(hay, needle, s.Tolerance) is { } hit
                 ? (screen.OriginX + left + hit.X + needle.Width / 2, screen.OriginY + top + hit.Y + needle.Height / 2)
                 : null;
+        }
+
+        /// <summary>Every place the needle is found in the step's region, as screen positions of their centres, top to bottom.</summary>
+        private List<(int X, int Y)> LocateAll(ImageStep s, PixelBuffer needle, PixelBuffer screen)
+        {
+            if (Slice(s, screen, needle.Width, needle.Height) is not { } slice) return new();
+            var (hay, left, top) = slice;
+            return ImageMatcher.FindAll(hay, needle, s.Tolerance)
+                .Select(hit => (screen.OriginX + left + hit.X + needle.Width / 2, screen.OriginY + top + hit.Y + needle.Height / 2)).ToList();
+        }
+
+        /// <summary>The part of a captured screen inside the step's region, or all of it; null when it is smaller than the given size.</summary>
+        private (PixelBuffer Hay, int Left, int Top)? Slice(ImageStep s, PixelBuffer screen, int minW, int minH)
+        {
+            if (s.RegionW <= 0 || s.RegionH <= 0) return (screen, 0, 0);
+            var o = Origin();
+            int left = Math.Max(0, s.RegionX + o.X - screen.OriginX);
+            int top = Math.Max(0, s.RegionY + o.Y - screen.OriginY);
+            int right = Math.Min(screen.Width, s.RegionX + o.X - screen.OriginX + s.RegionW);
+            int bottom = Math.Min(screen.Height, s.RegionY + o.Y - screen.OriginY + s.RegionH);
+            if (right - left < minW || bottom - top < minH) return null;
+            return (screen.Crop(left, top, right - left, bottom - top), left, top);
+        }
+
+        /// <summary>True when more than half a percent of the sampled pixels differ by more than the tolerance.</summary>
+        private static bool Changed(PixelBuffer a, PixelBuffer b, int tolerance)
+        {
+            if (a.Width != b.Width || a.Height != b.Height) return true;
+            byte[] x = a.Data, y = b.Data;
+            int differ = 0, sampled = 0;
+            for (int i = 0; i < x.Length; i += 16, sampled++) // every fourth pixel is plenty
+                if (Math.Abs(x[i] - y[i]) > tolerance || Math.Abs(x[i + 1] - y[i + 1]) > tolerance || Math.Abs(x[i + 2] - y[i + 2]) > tolerance)
+                    differ++;
+            return sampled > 0 && differ * 200 > sampled;
         }
 
         /// <summary>
@@ -383,14 +475,16 @@ public sealed class MacroRunner
         // ---- Auto ad skip -----------------------------------------------------------------
 
         /// <summary>What one Auto ad skip step is tracking: when each of its images was first seen, and how often it was tried.</summary>
-        private sealed class Watch
+        /// <summary>A watcher that is due again at <see cref="NextPoll"/> (a TickCount64 value).</summary>
+        private abstract class Polled { public long NextPoll; }
+
+        private sealed class Watch : Polled
         {
             public readonly AdSkipStep Step;
             public readonly PixelBuffer[] Needles;
             public readonly int[] Keys;
             public readonly long[] SeenSince, LastTry; // SeenSince is -1 while the image is not on screen
             public readonly int[] Tries;
-            public long NextPoll;
 
             public Watch(AdSkipStep step, PixelBuffer[] needles, int[] keys)
             {
@@ -420,37 +514,39 @@ public sealed class MacroRunner
         /// </summary>
         private void CheckGuards()
         {
-            if ((_watches.Count == 0 && _events.Count == 0) || _inGuard || _held > 0) return;
+            if (!AnyGuards || _inGuard || _held > 0) return;
             long now = Environment.TickCount64;
-            foreach (var w in _watches.Values.Where(w => now >= w.NextPoll).ToList())
+            Due(_watches.Values, w => w.Step.PollMs, w => Poll(w, now));
+            Due(_events.Values, e => e.Step.PollMs, e => PollEvent(e, now));
+            Due(_popups.Values, p => p.Step.PollMs, p => PollPopup(p, now));
+            Due(_alive.Values, a => a.Step.EveryMs, a => Nudge(a));
+            Due(_dogs.Values, d => d.Step.PollMs, d => PollDog(d, now));
+
+            void Due<T>(IEnumerable<T> items, Func<T, int> pollMs, Action<T> poll) where T : Polled
             {
-                w.NextPoll = now + Math.Max(100, w.Step.PollMs);
-                _inGuard = true;
-                try { Poll(w, now); }
-                finally { _inGuard = false; }
-            }
-            foreach (var e in _events.Values.Where(e => now >= e.NextPoll).ToList())
-            {
-                e.NextPoll = now + Math.Max(100, e.Step.PollMs);
-                _inGuard = true;
-                try { PollEvent(e, now); }
-                finally { _inGuard = false; }
+                foreach (var item in items.Where(i => now >= i.NextPoll).ToList())
+                {
+                    item.NextPoll = now + Math.Max(100, pollMs(item));
+                    _inGuard = true;
+                    try { poll(item); }
+                    finally { _inGuard = false; }
+                }
             }
         }
 
-        // ---- Event handlers: "When ... run macro" -----------------------------------------
+        // ---- Event handlers: "When ... run macro" and Error recovery -----------------------
 
-        private sealed class Event(WatchStep step)
+        private sealed class Event(WatchStep step) : Polled
         {
             public readonly WatchStep Step = step;
-            public long NextPoll, TrueSince = -1, LastRun = long.MinValue / 2;
+            public long TrueSince = -1, LastRun = long.MinValue / 2;
             public bool Handled; // the handler already ran for this appearance
         }
 
         private void ArmEvent(WatchStep s)
         {
             if (_events.ContainsKey(s)) return; // the macro looped back: keep the state
-            if (macros(s.MacroName) == null)
+            if (s is not RecoverStep && macros(s.MacroName) == null)
                 throw new InvalidOperationException($"When-handler: macro \"{s.MacroName}\" not found.");
             if (s.UsesImage) Needle(s.ImagePath); // report a missing image here, not at a random moment later
             _events[s] = new Event(s);
@@ -465,11 +561,146 @@ public sealed class MacroRunner
             if (e.Handled && !s.RepeatWhileTrue) return;
             if (now - e.LastRun < s.CooldownMs) return;
             e.Handled = true;
-            if (_nesting >= 16) throw new InvalidOperationException("Macros call each other too deeply (a handler may be running itself).");
-            var handler = macros(s.MacroName) ?? throw new InvalidOperationException($"Macro \"{s.MacroName}\" not found.");
-            _nesting++;
-            try { if (!RunMacro(handler, null, Math.Max(1, handler.Repeat))) throw new StopRun(); }
-            finally { _nesting--; e.LastRun = Environment.TickCount64; }
+            try
+            {
+                if (s is RecoverStep r) { Recover(r); return; }
+                if (_nesting >= 16) throw new InvalidOperationException("Macros call each other too deeply (a handler may be running itself).");
+                var handler = macros(s.MacroName) ?? throw new InvalidOperationException($"Macro \"{s.MacroName}\" not found.");
+                _nesting++;
+                try { if (!RunMacro(handler, null, Math.Max(1, handler.Repeat))) throw new StopRun(); }
+                finally { _nesting--; }
+            }
+            finally { e.LastRun = Environment.TickCount64; }
+        }
+
+        private void Recover(RecoverStep r)
+        {
+            if (r.ProcessName.Length > 0) CloseProcess(r.ProcessName, true);
+            if (r.Path.Length > 0) Launch(r.Path, r.Arguments);
+            Sleep(r.WaitMs);
+            if (r.RestartMacro) throw new RestartRun(Math.Max(0, r.MaxRestarts));
+        }
+
+        // ---- Auto-close popup windows ------------------------------------------------------
+
+        private sealed class PopupWatch(PopupStep step) : Polled
+        {
+            public readonly PopupStep Step = step;
+            public readonly long[] SeenSince = Enumerable.Repeat(-1L, step.TitleList.Length).ToArray(), LastTry = new long[step.TitleList.Length];
+            public readonly int[] Tries = new int[step.TitleList.Length];
+        }
+
+        private void PollPopup(PopupWatch p, long now)
+        {
+            var titles = p.Step.TitleList;
+            for (int i = 0; i < titles.Length; i++)
+            {
+                if (findWindow(titles[i]) is not { } win) { p.SeenSince[i] = -1; p.Tries[i] = 0; continue; }
+                if (p.SeenSince[i] < 0) p.SeenSince[i] = now;
+                if (now - p.SeenSince[i] < p.Step.CloseAfterMs) continue;
+                if (p.Tries[i] >= Math.Max(1, p.Step.MaxTries)) continue;
+                if (p.Tries[i] > 0 && now - p.LastTry[i] < p.Step.CooldownMs) continue;
+                p.Tries[i]++;
+                p.LastTry[i] = now;
+                closeWindow(win);
+            }
+        }
+
+        // ---- Keep session alive ------------------------------------------------------------
+
+        private sealed class Alive(KeepAliveStep step, int[] keys) : Polled
+        {
+            public readonly KeepAliveStep Step = step;
+            public readonly int[] Keys = keys;
+        }
+
+        private void ArmAlive(KeepAliveStep s)
+        {
+            if (_alive.ContainsKey(s)) return;
+            int[] keys = Array.Empty<int>();
+            if (s.Action == AliveAction.PressKey && !KeyMap.TryParse(s.Keys, out keys))
+                throw new FormatException($"Unknown key combination '{s.Keys}'.");
+            _alive[s] = new Alive(s, keys) { NextPoll = Environment.TickCount64 + Math.Max(100, s.EveryMs) };
+        }
+
+        private void Nudge(Alive a)
+        {
+            if (a.Step.Action == AliveAction.PressKey) { Press(a.Keys); return; }
+            var (x, y) = cursor();
+            input.MoveTo(x + 1, y);
+            Sleep(30);
+            input.MoveTo(x, y);
+        }
+
+        // ---- Stuck watchdog ----------------------------------------------------------------
+
+        private sealed class Dog(WatchdogStep step, long since) : Polled
+        {
+            public readonly WatchdogStep Step = step;
+            public long ChangedAt = since;
+            public PixelBuffer? Previous;
+        }
+
+        private void PollDog(Dog d, long now)
+        {
+            if (Slice(d.Step, capture(), 1, 1) is not { } slice) return;
+            if (d.Previous == null || Changed(d.Previous, slice.Hay, d.Step.Tolerance)) d.ChangedAt = now;
+            d.Previous = slice.Hay;
+            if (now - d.ChangedAt >= d.Step.StuckAfterMs)
+                throw new InvalidOperationException($"Watchdog: the screen has not changed for {(now - d.ChangedAt) / 1000.0:0.#} s.");
+        }
+
+        // ---- Wait for page ready, Click every match ----------------------------------------
+
+        private bool WaitStable(StableStep s)
+        {
+            var clock = Stopwatch.StartNew();
+            PixelBuffer? previous = null;
+            long stillSince = 0;
+            while (true)
+            {
+                var now = Slice(s, capture(), 1, 1)?.Hay ?? throw new InvalidOperationException("The region to watch is outside the screen.");
+                long t = clock.ElapsedMilliseconds;
+                if (previous == null || Changed(previous, now, s.Tolerance)) stillSince = t;
+                else if (t - stillSince >= s.StillMs) return true;
+                previous = now;
+                if (s.TimeoutMs > 0 && t >= s.TimeoutMs) return !s.StopIfTimeout;
+                IdleSleep(200);
+            }
+        }
+
+        private void ClickAll(ClickAllStep s)
+        {
+            var needle = Needle(s.ImagePath);
+            var (px, py) = cursor();
+            var spots = new List<(int X, int Y, int Idle)>(); // clicked places and how often a click there changed nothing
+            for (int clicks = 0; clicks < Math.Max(1, s.MaxClicks); clicks++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var screen = capture();
+                (int X, int Y)? next = null;
+                int spot = -1;
+                foreach (var hit in LocateAll(s, needle, screen))
+                {
+                    spot = spots.FindIndex(p => Math.Abs(p.X - hit.X) < needle.Width && Math.Abs(p.Y - hit.Y) < needle.Height);
+                    if (spot < 0 || spots[spot].Idle < Math.Max(1, s.AttemptsPerSpot)) { next = hit; break; }
+                }
+                if (next is not { } target) break;
+
+                int cx = target.X - screen.OriginX - needle.Width / 2, cy = target.Y - screen.OriginY - needle.Height / 2;
+                var before = screen.Crop(cx, cy, needle.Width, needle.Height);
+                var (x, y) = human.Aim(target.X, target.Y);
+                Glide(x, y);
+                Sleep(human.Time(15));
+                Click(s.Button, 1, 0);
+                IdleSleep(human.Time(s.PauseMs));
+
+                // A click that changed the spot did something (the item went, or the next one slid in): count it as fresh.
+                bool changed = Changed(before, capture().Crop(cx, cy, needle.Width, needle.Height), s.Tolerance);
+                int idle = changed ? 0 : (spot >= 0 ? spots[spot].Idle : 0) + 1;
+                if (spot >= 0) spots[spot] = (target.X, target.Y, idle); else spots.Add((target.X, target.Y, idle));
+            }
+            if (s.RestoreCursor) Glide(px, py);
         }
 
         private void Poll(Watch w, long now)
@@ -509,7 +740,7 @@ public sealed class MacroRunner
         /// <summary>A sleep that lets Auto ad skip look at the screen now and then, for waits where the macro is just idling.</summary>
         private void IdleSleep(int ms)
         {
-            if (_watches.Count == 0 && _events.Count == 0) { Sleep(ms); return; }
+            if (!AnyGuards) { Sleep(ms); return; }
             var clock = Stopwatch.StartNew();
             while (true)
             {

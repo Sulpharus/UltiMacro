@@ -36,6 +36,12 @@ public static class WindowFinder
         return new WindowInfo(found, origin.X, origin.Y, r.Right, r.Bottom, found == foreground);
     }
 
+    /// <summary>Asks the window to close, as the X button does; the program may still ask to save.</summary>
+    public static void Close(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero) PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+    }
+
     /// <summary>Restores the window if minimised and brings it to the front.</summary>
     public static void Focus(IntPtr hwnd)
     {

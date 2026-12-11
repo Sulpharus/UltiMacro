@@ -33,6 +33,8 @@ public enum HotkeyMode { Toggle, Hold }
 public enum TriggerKind { None, DailyAt, WindowAppears, ImageAppears }
 /// <summary>What Auto ad skip does once an ad has been on screen long enough.</summary>
 public enum AdAction { Click, PressKey }
+/// <summary>What Keep session alive does to show the computer is in use.</summary>
+public enum AliveAction { NudgeMouse, PressKey }
 
 /// <summary>Enum value lists for ComboBox ItemsSource bindings.</summary>
 public static class Enums
@@ -45,6 +47,7 @@ public static class Enums
     public static HotkeyMode[] HotkeyModes { get; } = Enum.GetValues<HotkeyMode>();
     public static TriggerKind[] Triggers { get; } = Enum.GetValues<TriggerKind>();
     public static AdAction[] AdActions { get; } = Enum.GetValues<AdAction>();
+    public static AliveAction[] AliveActions { get; } = Enum.GetValues<AliveAction>();
 }
 
 public interface IHasPosition
@@ -75,12 +78,21 @@ public interface IHasPosition
 [JsonDerivedType(typeof(RunMacroStep), "runMacro")]
 [JsonDerivedType(typeof(AdSkipStep), "adSkip")]
 [JsonDerivedType(typeof(WatchStep), "watch")]
+[JsonDerivedType(typeof(RecoverStep), "recover")]
+[JsonDerivedType(typeof(StableStep), "stable")]
+[JsonDerivedType(typeof(PopupStep), "popup")]
+[JsonDerivedType(typeof(KeepAliveStep), "keepAlive")]
+[JsonDerivedType(typeof(ClickAllStep), "clickAll")]
+[JsonDerivedType(typeof(WatchdogStep), "watchdog")]
+[JsonDerivedType(typeof(NotifyStep), "notify")]
 public abstract class Step : Observable
 {
     private bool _enabled = true; private int _indent;
     [JsonIgnore] public abstract string Summary { get; }
     /// <summary>Short tag shown beside the step in the list.</summary>
     [JsonIgnore] public abstract string Kind { get; }
+    /// <summary>Macro-block steps get the accent colour in the step list.</summary>
+    [JsonIgnore] public virtual bool IsBlock => false;
     /// <summary>Disabled steps stay in the list but are skipped when the macro runs.</summary>
     public bool Enabled { get => _enabled; set => Set(ref _enabled, value); }
     /// <summary>Display indent in pixels, set by the editor from the If/Loop nesting.</summary>
@@ -219,11 +231,15 @@ public sealed class RunMacroStep : Step
 public sealed class AdSkipStep : ImageStep
 {
     [JsonIgnore] public override string Kind => "Ads";
+    [JsonIgnore] public override bool IsBlock => true;
     private bool _stop, _restore = true; private AdAction _action; private string _keys = "Esc";
     private int _after, _poll = 1000, _cooldown = 2000, _tries = 3;
 
     /// <summary>Ends the watching started by an earlier Auto ad skip step instead of starting it.</summary>
     public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    /// <summary>Name shown in the step list; blocks built on this step (such as the cookie banner one) set their own.</summary>
+    public string Title { get => _title; set => Set(ref _title, value); }
+    private string _title = "Auto ad skip";
     /// <summary>How long an ad must have been showing before it is closed. 0 closes it at the first chance.</summary>
     public int CloseAfterMs { get => _after; set => Set(ref _after, value); }
     /// <summary>How often the screen is checked.</summary>
@@ -249,7 +265,7 @@ public sealed class AdSkipStep : ImageStep
             int n = Images.Length;
             string what = Action == AdAction.Click ? "click" : "press " + Keys;
             string when = CloseAfterMs <= 0 ? "at the first chance" : $"after {CloseAfterMs} ms";
-            return $"Auto ad skip ({n} image{(n == 1 ? "" : "s")}): {what} {when}";
+            return $"{Title} ({n} image{(n == 1 ? "" : "s")}): {what} {when}";
         }
     }
 }
@@ -259,9 +275,10 @@ public sealed class AdSkipStep : ImageStep
 /// (an image or window appears, a pixel changes colour...) the named macro runs as a sub-loop, then the main macro carries on.
 /// Like Auto ad skip it only acts while the main macro is idle. A second step with <see cref="Stop"/> set removes all handlers.
 /// </summary>
-public sealed class WatchStep : ConditionStep
+public class WatchStep : ConditionStep
 {
     [JsonIgnore] public override string Kind => "When";
+    [JsonIgnore] public override bool IsBlock => true;
     private bool _stop, _repeat; private string _macro = "";
     private int _for, _poll = 1000, _cooldown = 5000;
 
@@ -278,6 +295,123 @@ public sealed class WatchStep : ConditionStep
 
     [JsonIgnore] public override string Summary => Stop ? "Stop all event handlers"
         : $"When {Describe()}{(ForMs > 0 ? $" for {ForMs} ms" : "")}: run \"{MacroName}\"";
+}
+
+/// <summary>
+/// Macro block "Error recovery": a When-handler whose reaction is built in. When the error condition shows up it closes the
+/// app, starts it again and either carries on or runs the whole macro again from the top.
+/// </summary>
+public sealed class RecoverStep : WatchStep
+{
+    [JsonIgnore] public override string Kind => "Recover";
+    [JsonIgnore] public override bool IsBlock => true;
+    private string _process = "", _path = "", _args = ""; private int _wait = 5000, _max = 3; private bool _restart = true;
+    /// <summary>Process to close, as in Close app. Empty skips closing.</summary>
+    public string ProcessName { get => _process; set => Set(ref _process, value); }
+    /// <summary>Program to start again. Empty skips starting.</summary>
+    public string Path { get => _path; set => Set(ref _path, value); }
+    public string Arguments { get => _args; set => Set(ref _args, value); }
+    /// <summary>Time the app gets to come up before the macro goes on.</summary>
+    public int WaitMs { get => _wait; set => Set(ref _wait, value); }
+    /// <summary>Run the macro again from its first step afterwards (otherwise it carries on where it was).</summary>
+    public bool RestartMacro { get => _restart; set => Set(ref _restart, value); }
+    /// <summary>Restarts allowed in one run, so a permanent fault cannot loop forever.</summary>
+    public int MaxRestarts { get => _max; set => Set(ref _max, value); }
+
+    [JsonIgnore] public override string Summary =>
+        $"When {Describe()}: restart {(ProcessName.Length > 0 ? ProcessName : Path.Length > 0 ? System.IO.Path.GetFileName(Path) : "nothing")}{(RestartMacro ? " and the macro" : "")}";
+}
+
+/// <summary>Macro block "Wait for page ready": waits until a region of the screen has stopped changing.</summary>
+public sealed class StableStep : ImageStep
+{
+    [JsonIgnore] public override string Kind => "Stable";
+    [JsonIgnore] public override bool IsBlock => true;
+    private int _still = 1000, _timeout = 30000; private bool _stop = true;
+    /// <summary>How long the region must stay unchanged.</summary>
+    public int StillMs { get => _still; set => Set(ref _still, value); }
+    /// <summary>Give up after this long; 0 waits without limit.</summary>
+    public int TimeoutMs { get => _timeout; set => Set(ref _timeout, value); }
+    public bool StopIfTimeout { get => _stop; set => Set(ref _stop, value); }
+    [JsonIgnore] public override string Summary =>
+        $"Wait until {(RegionW > 0 && RegionH > 0 ? "the region" : "the screen")} is still for {StillMs} ms";
+}
+
+/// <summary>Macro block "Auto-close popup windows": closes windows whose title contains one of the given texts.</summary>
+public sealed class PopupStep : Step
+{
+    [JsonIgnore] public override string Kind => "Popup";
+    [JsonIgnore] public override bool IsBlock => true;
+    private bool _stop; private string _titles = ""; private int _after, _poll = 1000, _cooldown = 2000, _tries = 3;
+    public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    /// <summary>Parts of window titles, separated by ';'.</summary>
+    public string Titles { get => _titles; set => Set(ref _titles, value); }
+    public int CloseAfterMs { get => _after; set => Set(ref _after, value); }
+    public int PollMs { get => _poll; set => Set(ref _poll, value); }
+    public int CooldownMs { get => _cooldown; set => Set(ref _cooldown, value); }
+    public int MaxTries { get => _tries; set => Set(ref _tries, value); }
+    [JsonIgnore] public string[] TitleList => Titles.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    [JsonIgnore] public override string Summary => Stop ? "Stop closing popup windows"
+        : $"Close windows titled {string.Join(" / ", TitleList.Select(t => $"\"{t}\""))}{(CloseAfterMs > 0 ? $" after {CloseAfterMs} ms" : "")}";
+}
+
+/// <summary>Macro block "Keep session alive": from here on, now and then shows the computer is in use.</summary>
+public sealed class KeepAliveStep : Step
+{
+    [JsonIgnore] public override string Kind => "Alive";
+    [JsonIgnore] public override bool IsBlock => true;
+    private bool _stop; private int _every = 60000; private AliveAction _action; private string _keys = "Shift";
+    public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    public int EveryMs { get => _every; set => Set(ref _every, value); }
+    public AliveAction Action { get => _action; set => Set(ref _action, value); }
+    /// <summary>Key combination for the PressKey action. A modifier on its own does nothing visible.</summary>
+    public string Keys { get => _keys; set => Set(ref _keys, value); }
+    [JsonIgnore] public override string Summary => Stop ? "Stop keeping the session alive"
+        : $"Keep session alive: {(Action == AliveAction.NudgeMouse ? "nudge the mouse" : "press " + Keys)} every {EveryMs / 1000.0:0.#} s";
+}
+
+/// <summary>Macro block "Click every match": clicks each place the image is found, top to bottom.</summary>
+public sealed class ClickAllStep : ImageStep
+{
+    [JsonIgnore] public override string Kind => "Click all";
+    [JsonIgnore] public override bool IsBlock => true;
+    private MouseBtn _button; private int _max = 20, _pause = 400, _attempts = 2; private bool _restore = true;
+    public MouseBtn Button { get => _button; set => Set(ref _button, value); }
+    /// <summary>Clicks in total, as a safety limit.</summary>
+    public int MaxClicks { get => _max; set => Set(ref _max, value); }
+    /// <summary>Time to let the screen react after each click.</summary>
+    public int PauseMs { get => _pause; set => Set(ref _pause, value); }
+    /// <summary>Clicks that change nothing at the same spot before it is skipped. A click that changes the spot (the item went, the next one slid up) does not count.</summary>
+    public int AttemptsPerSpot { get => _attempts; set => Set(ref _attempts, value); }
+    public bool RestoreCursor { get => _restore; set => Set(ref _restore, value); }
+    [JsonIgnore] public override string Summary => $"Click every {ImageText} (up to {MaxClicks})";
+}
+
+/// <summary>Macro block "Stuck watchdog": ends the run with an error if the screen stops changing.</summary>
+public sealed class WatchdogStep : ImageStep
+{
+    [JsonIgnore] public override string Kind => "Guard";
+    [JsonIgnore] public override bool IsBlock => true;
+    private bool _stop; private int _stuck = 60000, _poll = 1000;
+    public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    /// <summary>The screen (or region) may stay unchanged this long before the run is ended.</summary>
+    public int StuckAfterMs { get => _stuck; set => Set(ref _stuck, value); }
+    public int PollMs { get => _poll; set => Set(ref _poll, value); }
+    [JsonIgnore] public override string Summary => Stop ? "Stop the watchdog"
+        : $"Watchdog: stop if {(RegionW > 0 && RegionH > 0 ? "the region" : "the screen")} is still for {StuckAfterMs / 1000.0:0.#} s";
+}
+
+/// <summary>Macro block "Notify": a tray notification and/or a sound.</summary>
+public sealed class NotifyStep : Step
+{
+    [JsonIgnore] public override string Kind => "Notify";
+    [JsonIgnore] public override bool IsBlock => true;
+    private string _title = "UltiMacro", _message = "Macro finished."; private bool _toast = true, _sound = true;
+    public string Title { get => _title; set => Set(ref _title, value); }
+    public string Message { get => _message; set => Set(ref _message, value); }
+    public bool Toast { get => _toast; set => Set(ref _toast, value); }
+    public bool Sound { get => _sound; set => Set(ref _sound, value); }
+    [JsonIgnore] public override string Summary => $"Notify: {Message}";
 }
 
 public sealed class ClickStep : Step, IHasPosition

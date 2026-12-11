@@ -22,6 +22,7 @@
         <DataTemplate DataType="{x:Type m:LoopMode}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
         <DataTemplate DataType="{x:Type m:TriggerKind}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
         <DataTemplate DataType="{x:Type m:AdAction}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
+        <DataTemplate DataType="{x:Type m:AliveAction}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
 
         <!-- Search region fields, shared by every step that looks for an image. -->
         <DataTemplate x:Key="RegionEditor">
@@ -228,6 +229,165 @@
                     <Setter TargetName="WatchSettings" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
             </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Macro block: Error recovery. -->
+        <DataTemplate DataType="{x:Type m:RecoverStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="When this happens" />
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ConditionEditor}" />
+                <TextBlock Style="{StaticResource Label}" Text="It must have lasted (ms, 0 = react at once)" />
+                <TextBox Text="{Binding ForMs, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Close this process first (name without .exe, empty = none)" />
+                <TextBox Text="{Binding ProcessName, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Then start this program (empty = none)" />
+                <TextBox Text="{Binding Path, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Arguments" />
+                <TextBox Text="{Binding Arguments, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Give it time to start (ms)" />
+                <TextBox Text="{Binding WaitMs, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Run the macro again from its first step" IsChecked="{Binding RestartMacro}" />
+                <TextBlock Style="{StaticResource Label}" Text="At most this many restarts per run" />
+                <TextBox Text="{Binding MaxRestarts, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Check every (ms)" />
+                <TextBox Text="{Binding PollMs, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="From this step on, when the error shows up the app is closed and started again. The restart limit stops a permanent fault from looping forever." />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- Macro block: Wait for page ready. -->
+        <DataTemplate DataType="{x:Type m:StableStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Wait until the screen stays unchanged for (ms)" />
+                <TextBox Text="{Binding StillMs, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Give up after (ms, 0 = never)" />
+                <TextBox Text="{Binding TimeoutMs, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Stop the macro on timeout" IsChecked="{Binding StopIfTimeout}" />
+                <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="A page that is still loading keeps changing. Pick a region without clocks, videos or animations for a steadier result." />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- Macro block: Auto-close popup windows. -->
+        <DataTemplate DataType="{x:Type m:PopupStep}">
+            <StackPanel>
+                <TextBlock x:Name="StopNote" Visibility="Collapsed" Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Ends the popup closing started by an earlier Auto-close popup windows step." />
+                <StackPanel x:Name="PopupSettings">
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap" Text="Window titles to close (part of the title, separated by ;)" />
+                    <TextBox Text="{Binding Titles, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Close after it has been open for (ms, 0 = at once)" />
+                    <TextBox Text="{Binding CloseAfterMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Check every (ms)" />
+                    <TextBox Text="{Binding PollMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Attempts per window, and pause between them (ms)" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Width="64" Text="{Binding MaxTries, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Width="96" Margin="6,0,0,0" Text="{Binding CooldownMs, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                               Text="Asks matching windows to close, like the X button does. A window that asks to save first is left open after the attempts. Be specific: a title that matches your own work window will close it." />
+                </StackPanel>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Stop}" Value="True">
+                    <Setter TargetName="StopNote" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="PopupSettings" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Macro block: Keep session alive. -->
+        <DataTemplate DataType="{x:Type m:KeepAliveStep}">
+            <StackPanel>
+                <TextBlock x:Name="StopNote" Visibility="Collapsed" Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Ends the keep-alive started by an earlier Keep session alive step." />
+                <StackPanel x:Name="AliveSettings">
+                    <TextBlock Style="{StaticResource Label}" Text="Every (ms)" />
+                    <TextBox Text="{Binding EveryMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Show activity by" />
+                    <ComboBox ItemsSource="{x:Static m:Enums.AliveActions}" SelectedItem="{Binding Action}" />
+                    <StackPanel x:Name="KeysPart" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Label}" Text="Key to press, e.g. Shift" />
+                        <TextBox Text="{Binding Keys, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                               Text="Keeps idle timeouts and screen savers from kicking in during a long run. Only acts while the macro is idle, and never during a held drag." />
+                </StackPanel>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Stop}" Value="True">
+                    <Setter TargetName="StopNote" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="AliveSettings" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Action}" Value="PressKey">
+                    <Setter TargetName="KeysPart" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Macro block: Click every match. -->
+        <DataTemplate DataType="{x:Type m:ClickAllStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Image to click (capture one example)" />
+                <TextBox Text="{Binding ImagePath, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Margin="0,8,0,0" HorizontalAlignment="Left" Content="Capture from screen…" Click="CaptureImage_Click" />
+                <TextBlock Style="{StaticResource Label}" Text="Mouse button" />
+                <ComboBox ItemsSource="{x:Static m:Enums.Buttons}" SelectedItem="{Binding Button}" />
+                <TextBlock Style="{StaticResource Label}" Text="At most this many clicks" />
+                <TextBox Text="{Binding MaxClicks, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Pause after each click (ms)" />
+                <TextBox Text="{Binding PauseMs, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Clicks that change nothing before a spot is skipped" />
+                <TextBox Text="{Binding AttemptsPerSpot, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Move the cursor back afterwards" IsChecked="{Binding RestoreCursor}" />
+                <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+                <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Clicks every match top to bottom, looking again after each click so lists that shift up are handled. Items that vanish when clicked are clicked once; items that stay put are skipped after the clicks above." />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- Macro block: Stuck watchdog. -->
+        <DataTemplate DataType="{x:Type m:WatchdogStep}">
+            <StackPanel>
+                <TextBlock x:Name="StopNote" Visibility="Collapsed" Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Ends the watchdog started by an earlier Stuck watchdog step." />
+                <StackPanel x:Name="DogSettings">
+                    <TextBlock Style="{StaticResource Label}" Text="Stop with an error if nothing changes for (ms)" />
+                    <TextBox Text="{Binding StuckAfterMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Check every (ms)" />
+                    <TextBox Text="{Binding PollMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                    <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                               Text="Compares the screen (or region) between checks. If it has not changed for that long, the run ends with an error. A deliberate long wait on a still screen counts as stuck, so set the time above your longest wait or stop the watchdog before it." />
+                </StackPanel>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Stop}" Value="True">
+                    <Setter TargetName="StopNote" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="DogSettings" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Macro block: Notify. -->
+        <DataTemplate DataType="{x:Type m:NotifyStep}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Label}" Text="Title" />
+                <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Style="{StaticResource Label}" Text="Message" />
+                <TextBox Text="{Binding Message, UpdateSourceTrigger=PropertyChanged}" />
+                <CheckBox Margin="0,14,0,0" Content="Show a notification" IsChecked="{Binding Toast}" />
+                <CheckBox Margin="0,8,0,0" Content="Play a sound" IsChecked="{Binding Sound}" />
+            </StackPanel>
         </DataTemplate>
 
         <!-- One editor per step type; shown for the selected step. -->
@@ -627,11 +787,7 @@
                                         <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding Kind}" Value="Ads">
-                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
-                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding Kind}" Value="When">
+                                    <DataTrigger Binding="{Binding IsBlock}" Value="True">
                                         <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>

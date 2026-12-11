@@ -74,6 +74,11 @@ public partial class MainWindow : Window
             StopHotkeyBox.Text = Settings.StopHotkey;
             if (App.Store.Macros.Count > 0) MacroList.SelectedIndex = 0;
             _tray = new TrayIcon(RestoreWindow, StopAll, Close);
+            App.Runner.Notifier = (title, message, toast, sound) => Dispatcher.BeginInvoke(() => // called from the macro's worker thread
+            {
+                if (toast) _tray?.Notify(title, message);
+                if (sound) System.Media.SystemSounds.Asterisk.Play();
+            });
             _tick.Start();
         };
         Closed += (_, _) =>
