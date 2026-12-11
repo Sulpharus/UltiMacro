@@ -40,6 +40,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        foreach (var block in BlockCatalog.All)
+        {
+            var item = new MenuItem { Header = block.Name, ToolTip = block.Description, Tag = block };
+            item.Click += AddBlock_Click;
+            BlocksButton.ContextMenu!.Items.Add(item);
+        }
         MacroList.ItemsSource = App.Store.Macros;
         foreach (var macro in App.Store.Macros) macro.PropertyChanged += Macro_PropertyChanged;
 
@@ -410,6 +416,17 @@ public partial class MainWindow : Window
         Select(new[] { step });
     }
 
+    /// <summary>Drops a block from the catalog into the step list after the selected step.</summary>
+    private void AddBlock_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { } macro || ((MenuItem)sender).Tag is not BlockInfo block) return;
+        var steps = block.Create();
+        Snapshot(macro);
+        int index = SelectedSteps() is [.., var last] ? macro.Steps.IndexOf(last) + 1 : macro.Steps.Count;
+        foreach (var step in steps) macro.Steps.Insert(index++, step);
+        Select(steps);
+    }
+
     private void RemoveStep_Click(object sender, RoutedEventArgs e)
     {
         var steps = SelectedSteps();
@@ -633,6 +650,21 @@ public partial class MainWindow : Window
         string name = $"img_{DateTime.Now:yyyyMMdd_HHmmss}.png";
         shot.Crop(r.X, r.Y, r.Width, r.Height).SavePng(Path.Combine(App.Store.ImageDir, name));
         step.ImagePath = name;
+    }
+
+    /// <summary>Auto ad skip can watch for several ads: each capture is added to the list instead of replacing it.</summary>
+    private async void AddAdImage_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is not AdSkipStep step) return;
+        if (await PickScreenArea() is not var (shot, r)) return;
+        string name = $"ad_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+        shot.Crop(r.X, r.Y, r.Width, r.Height).SavePng(Path.Combine(App.Store.ImageDir, name));
+        step.ImagePath = step.ImagePath.Length == 0 ? name : step.ImagePath + ";" + name;
+    }
+
+    private void ClearAdImages_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is AdSkipStep step) step.ImagePath = "";
     }
 
     private async void PickRegion_Click(object sender, RoutedEventArgs e)

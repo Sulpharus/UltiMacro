@@ -77,6 +77,10 @@ public sealed class MacroRunner
     {
         private readonly Dictionary<string, PixelBuffer> _needles = new();
         private int _nesting;
+        // Auto ad skip: the armed watchers, how many mouse buttons a recorded drag is holding, and re-entry protection.
+        private readonly Dictionary<AdSkipStep, Watch> _watches = new();
+        private int _held;
+        private bool _inGuard;
 
         /// <summary>Runs a macro's step list <paramref name="repeat"/> times (0 = until stopped). False ends the whole run.</summary>
         public bool RunMacro(Macro macro, Action<int>? onStep, int repeat)
@@ -98,6 +102,7 @@ public sealed class MacroRunner
             for (int pc = 0; pc < steps.Length;)
             {
                 ct.ThrowIfCancellationRequested();
+                CheckGuards();
                 onStep?.Invoke(index[pc]);
                 switch (steps[pc])
                 {
@@ -152,8 +157,8 @@ public sealed class MacroRunner
                         Glide(x, y);
                         Sleep(human.Time(15));
                     }
-                    if (s.Action == ClickAction.Down) input.MouseDown(s.Button);
-                    else if (s.Action == ClickAction.Up) input.MouseUp(s.Button);
+                    if (s.Action == ClickAction.Down) { input.MouseDown(s.Button); _held++; }
+                    else if (s.Action == ClickAction.Up) { input.MouseUp(s.Button); _held = Math.Max(0, _held - 1); }
                     else Click(s.Button, s.Count, s.IntervalMs);
                     break;
 
@@ -181,9 +186,7 @@ public sealed class MacroRunner
                     for (int c = 0; c < Math.Max(1, s.Count); c++)
                     {
                         if (c > 0) Sleep(human.Time(s.IntervalMs));
-                        foreach (int vk in vks) input.KeyDown(vk);
-                        Sleep(human.Hold());
-                        foreach (int vk in vks.Reverse()) input.KeyUp(vk);
+                        Press(vks);
                     }
                     break;
 
@@ -198,7 +201,7 @@ public sealed class MacroRunner
                     break;
 
                 case WaitStep s:
-                    Sleep(human.Time(s.Ms));
+                    IdleSleep(human.Time(s.Ms));
                     break;
 
                 case FindImageStep s:
@@ -209,7 +212,7 @@ public sealed class MacroRunner
                     while (!Test(s))
                     {
                         if (s.TimeoutMs > 0 && waited.ElapsedMilliseconds >= s.TimeoutMs) return !s.StopIfTimeout;
-                        Sleep(100);
+                        IdleSleep(100);
                     }
                     break;
 
@@ -226,6 +229,11 @@ public sealed class MacroRunner
                     bool carryOn = RunMacro(sub, null, Math.Max(1, sub.Repeat));
                     _nesting--;
                     return carryOn;
+
+                case AdSkipStep s:
+                    if (s.Stop) _watches.Clear();
+                    else Arm(s);
+                    break;
 
                 case LaunchStep s:
                     Process.Start(new ProcessStartInfo(s.Path, s.Arguments) { UseShellExecute = true })?.Dispose();
@@ -279,17 +287,21 @@ public sealed class MacroRunner
             return match == (c.Condition == ConditionKind.PixelMatches);
         }
 
-        /// <summary>Looks for the step's image once. Returns the screen position of its centre.</summary>
-        private (int X, int Y)? Locate(ImageStep s)
+        /// <summary>The image file with this name, loaded once per run.</summary>
+        private PixelBuffer Needle(string name)
         {
-            if (!_needles.TryGetValue(s.ImagePath, out var needle))
-            {
-                string path = Path.IsPathRooted(s.ImagePath) ? s.ImagePath : Path.Combine(imageDir, s.ImagePath);
-                if (!File.Exists(path)) throw new FileNotFoundException($"Image '{s.ImagePath}' not found.");
-                _needles[s.ImagePath] = needle = PixelBuffer.Load(path);
-            }
+            if (_needles.TryGetValue(name, out var needle)) return needle;
+            string path = Path.IsPathRooted(name) ? name : Path.Combine(imageDir, name);
+            if (!File.Exists(path)) throw new FileNotFoundException($"Image '{name}' not found.");
+            return _needles[name] = PixelBuffer.Load(path);
+        }
 
-            var screen = capture();
+        /// <summary>Looks for the step's image once. Returns the screen position of its centre.</summary>
+        private (int X, int Y)? Locate(ImageStep s) => Locate(s, Needle(s.ImagePath), capture());
+
+        /// <summary>Looks for <paramref name="needle"/> on an already captured screen, within the step's region.</summary>
+        private (int X, int Y)? Locate(ImageStep s, PixelBuffer needle, PixelBuffer screen)
+        {
             var hay = screen;
             int left = 0, top = 0;
             if (s.RegionW > 0 && s.RegionH > 0)
@@ -346,7 +358,113 @@ public sealed class MacroRunner
                     return true;
                 }
                 if (clock.ElapsedMilliseconds >= s.TimeoutMs) return !s.StopIfNotFound;
-                Sleep(200);
+                IdleSleep(200);
+            }
+        }
+
+        private void Press(int[] vks)
+        {
+            foreach (int vk in vks) input.KeyDown(vk);
+            Sleep(human.Hold());
+            foreach (int vk in vks.Reverse()) input.KeyUp(vk);
+        }
+
+        // ---- Auto ad skip -----------------------------------------------------------------
+
+        /// <summary>What one Auto ad skip step is tracking: when each of its images was first seen, and how often it was tried.</summary>
+        private sealed class Watch
+        {
+            public readonly AdSkipStep Step;
+            public readonly PixelBuffer[] Needles;
+            public readonly int[] Keys;
+            public readonly long[] SeenSince, LastTry; // SeenSince is -1 while the image is not on screen
+            public readonly int[] Tries;
+            public long NextPoll;
+
+            public Watch(AdSkipStep step, PixelBuffer[] needles, int[] keys)
+            {
+                (Step, Needles, Keys) = (step, needles, keys);
+                SeenSince = new long[needles.Length];
+                Array.Fill(SeenSince, -1);
+                LastTry = new long[needles.Length];
+                Tries = new int[needles.Length];
+            }
+        }
+
+        private void Arm(AdSkipStep s)
+        {
+            if (_watches.ContainsKey(s)) return; // the macro looped back to this step: keep the timers running
+            if (s.Images.Length == 0)
+                throw new InvalidOperationException("Auto ad skip has no ad image yet. Capture the ad's close button first.");
+            int[] keys = Array.Empty<int>();
+            if (s.Action == AdAction.PressKey && !KeyMap.TryParse(s.Keys, out keys))
+                throw new FormatException($"Unknown key combination '{s.Keys}'.");
+            // Loaded now so a missing file is reported at this step rather than at some random moment later.
+            _watches[s] = new Watch(s, s.Images.Select(Needle).ToArray(), keys);
+        }
+
+        /// <summary>
+        /// Looks for ads if a watcher is due. Called only at idle moments: it is skipped while a drag is held
+        /// and while an ad is already being closed.
+        /// </summary>
+        private void CheckGuards()
+        {
+            if (_watches.Count == 0 || _inGuard || _held > 0) return;
+            long now = Environment.TickCount64;
+            foreach (var w in _watches.Values.Where(w => now >= w.NextPoll).ToList())
+            {
+                w.NextPoll = now + Math.Max(100, w.Step.PollMs);
+                _inGuard = true;
+                try { Poll(w, now); }
+                finally { _inGuard = false; }
+            }
+        }
+
+        private void Poll(Watch w, long now)
+        {
+            var step = w.Step;
+            var screen = capture(); // one capture serves every image of this watcher
+            for (int i = 0; i < w.Needles.Length; i++)
+            {
+                if (Locate(step, w.Needles[i], screen) is not { } hit)
+                {
+                    w.SeenSince[i] = -1; // gone, or closed: the next ad counts as a new one
+                    w.Tries[i] = 0;
+                    continue;
+                }
+                if (w.SeenSince[i] < 0) w.SeenSince[i] = now;
+                if (now - w.SeenSince[i] < step.CloseAfterMs) continue;                          // not shown long enough yet
+                if (w.Tries[i] >= Math.Max(1, step.MaxTries)) continue;                          // gave up on this one
+                if (w.Tries[i] > 0 && now - w.LastTry[i] < step.CooldownMs) continue;            // let the last attempt take effect
+                w.Tries[i]++;
+                w.LastTry[i] = now;
+                CloseAd(w, hit);
+                return; // the screen has changed; look again on the next poll
+            }
+        }
+
+        private void CloseAd(Watch w, (int X, int Y) hit)
+        {
+            if (w.Step.Action == AdAction.PressKey) { Press(w.Keys); return; }
+            var (px, py) = cursor();
+            var (x, y) = human.Aim(hit.X, hit.Y);
+            Glide(x, y);
+            Sleep(human.Time(15));
+            Click(MouseBtn.Left, 1, 0);
+            if (w.Step.RestoreCursor) Glide(px, py);
+        }
+
+        /// <summary>A sleep that lets Auto ad skip look at the screen now and then, for waits where the macro is just idling.</summary>
+        private void IdleSleep(int ms)
+        {
+            if (_watches.Count == 0) { Sleep(ms); return; }
+            var clock = Stopwatch.StartNew();
+            while (true)
+            {
+                CheckGuards();
+                int left = ms - (int)clock.ElapsedMilliseconds;
+                if (left <= 0) return;
+                Sleep(Math.Min(left, 50));
             }
         }
 

@@ -325,6 +325,138 @@ public class RunnerTests
         Assert.Equal(new[] { 0, 1, 2, 1, 2, 1, 0, 0 }, Blocks.Depths(steps));
     }
 
+    // ---- Auto ad skip block ----
+
+    private static PixelBuffer Blank() => new(64, 48, new byte[64 * 48 * 4]);
+
+    /// <summary>A noise "screen" with an 8×6 "close button" cut out of it as ad.png. The button's centre is 44,33.</summary>
+    private static (PixelBuffer Screen, string Dir) AdScreen()
+    {
+        string dir = Directory.CreateTempSubdirectory("ultimacro").FullName;
+        var data = new byte[64 * 48 * 4];
+        new Random(21).NextBytes(data);
+        var screen = new PixelBuffer(64, 48, data);
+        screen.Crop(40, 30, 8, 6).SavePng(Path.Combine(dir, "ad.png"));
+        return (screen, dir);
+    }
+
+    private static AdSkipStep Ads(int closeAfterMs = 0) =>
+        new() { ImagePath = "ad.png", Tolerance = 0, PollMs = 100, CloseAfterMs = closeAfterMs };
+
+    private static List<string> RunAds(Macro macro, Func<PixelBuffer> screen, string dir) =>
+        RunWith(macro, Open(), screen, imageDir: dir);
+
+    [Fact]
+    public void Ad_skip_closes_an_ad_at_the_first_chance_and_puts_the_cursor_back()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            var macro = new Macro { MouseSpeed = 0, Steps = { Ads(), new WaitStep { Ms = 400 } } };
+            // One click only: the cooldown keeps it from clicking again while the (static, fake) ad is still "there".
+            Assert.Equal(new[] { "move 44,33", "down Left", "up Left", "move 0,0", "release" }, RunAds(macro, () => screen, dir));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_waits_until_the_ad_has_been_showing_long_enough()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            Macro With(int waitMs) => new() { MouseSpeed = 0, Steps = { Ads(closeAfterMs: 300), new WaitStep { Ms = waitMs } } };
+            Assert.DoesNotContain("down Left", RunAds(With(150), () => screen, dir));
+            Assert.Contains("down Left", RunAds(With(700), () => screen, dir));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_that_goes_away_before_the_delay_is_left_alone()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            int looks = 0;
+            var macro = new Macro { MouseSpeed = 0, Steps = { Ads(closeAfterMs: 250), new WaitStep { Ms = 700 } } };
+            Assert.DoesNotContain("down Left", RunAds(macro, () => looks++ < 2 ? screen : Blank(), dir)); // gone after two looks
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_gives_up_on_an_ad_that_will_not_close()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            var ads = Ads();
+            (ads.MaxTries, ads.CooldownMs) = (2, 100);
+            var macro = new Macro { MouseSpeed = 0, Steps = { ads, new WaitStep { Ms = 900 } } };
+            Assert.Equal(2, RunAds(macro, () => screen, dir).Count(l => l == "down Left"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_does_not_click_while_a_drag_is_held()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            var macro = new Macro
+            {
+                MouseSpeed = 0,
+                Steps =
+                {
+                    new ClickStep { Action = ClickAction.Down, UseCurrentPosition = true },
+                    Ads(), new WaitStep { Ms = 300 },
+                    new ClickStep { Action = ClickAction.Up, UseCurrentPosition = true },
+                    new WaitStep { Ms = 200 },
+                },
+            };
+            // The drag's own down/up come first, with nothing in between; the ad is closed once the button is released.
+            Assert.Equal(new[] { "down Left", "up Left", "move 44,33", "down Left", "up Left", "move 0,0", "release" },
+                RunAds(macro, () => screen, dir));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_can_press_a_key_instead_of_clicking()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            var ads = Ads();
+            (ads.Action, ads.Keys) = (AdAction.PressKey, "Esc");
+            var macro = new Macro { MouseSpeed = 0, Steps = { ads, new WaitStep { Ms = 150 } } };
+            Assert.Equal(new[] { "key+ 1B", "key- 1B", "release" }, RunAds(macro, () => screen, dir));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_stop_step_ends_the_watching()
+    {
+        var (screen, dir) = AdScreen();
+        try
+        {
+            int looks = 0; // blank at the one look before the stop step, an ad afterwards
+            var macro = new Macro { MouseSpeed = 0, Steps = { Ads(), new AdSkipStep { Stop = true }, new WaitStep { Ms = 400 } } };
+            Assert.DoesNotContain("down Left", RunAds(macro, () => looks++ == 0 ? Blank() : screen, dir));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Ad_skip_without_a_usable_image_is_reported_at_its_step()
+    {
+        Assert.Throws<InvalidOperationException>(() => RunWith(new Macro { Steps = { new AdSkipStep() } }, Open()));
+        Assert.Throws<FileNotFoundException>(() => RunWith(new Macro { Steps = { new AdSkipStep { ImagePath = "missing.png" } } }, Open()));
+    }
+
     [Fact]
     public void Missing_image_stops_macro_when_configured()
     {
@@ -396,6 +528,34 @@ public class RecorderTests
     }
 }
 
+public class BlockTests
+{
+    [Fact]
+    public void Every_catalog_block_makes_fresh_steps_each_time()
+    {
+        Assert.NotEmpty(BlockCatalog.All);
+        foreach (var block in BlockCatalog.All)
+        {
+            var first = block.Create();
+            var second = block.Create();
+            Assert.NotEmpty(first);
+            Assert.NotSame(first[0], second[0]);
+            Assert.False(string.IsNullOrWhiteSpace(block.Description));
+        }
+    }
+
+    [Fact]
+    public void Ad_skip_summary_says_what_it_will_do()
+    {
+        var ads = new AdSkipStep { ImagePath = "a.png;b.png" };
+        Assert.Equal("Auto ad skip (2 images): click at the first chance", ads.Summary);
+        (ads.CloseAfterMs, ads.Action, ads.Keys) = (5000, AdAction.PressKey, "Esc");
+        Assert.Equal("Auto ad skip (2 images): press Esc after 5000 ms", ads.Summary);
+        ads.Stop = true;
+        Assert.Equal("Stop watching for ads", ads.Summary);
+    }
+}
+
 public class TriggerTests
 {
     [Fact]
@@ -450,6 +610,8 @@ public class StoreTests
                     new IfStep { Condition = ConditionKind.ImageVisible, ImagePath = "a.png", RegionW = 10, RegionH = 10 },
                     new BreakStep(), new ElseStep(), new WaitUntilStep { Condition = ConditionKind.WindowFocused, Window = "Mail" },
                     new EndStep(), new EndStep(), new FocusWindowStep { Window = "Mail" }, new RunMacroStep { MacroName = "Other" },
+                    new AdSkipStep { ImagePath = "a.png;b.png", CloseAfterMs = 5000, Action = AdAction.PressKey, Keys = "Esc", RegionW = 9, RegionH = 9 },
+                    new AdSkipStep { Stop = true },
                     new StopStep { Enabled = false },
                 },
             });

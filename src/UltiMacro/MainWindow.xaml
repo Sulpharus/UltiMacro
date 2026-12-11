@@ -21,6 +21,7 @@
         <DataTemplate DataType="{x:Type m:ConditionKind}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
         <DataTemplate DataType="{x:Type m:LoopMode}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
         <DataTemplate DataType="{x:Type m:TriggerKind}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
+        <DataTemplate DataType="{x:Type m:AdAction}"><TextBlock Text="{Binding Converter={StaticResource EnumLabel}}" /></DataTemplate>
 
         <!-- Search region fields, shared by every step that looks for an image. -->
         <DataTemplate x:Key="RegionEditor">
@@ -147,6 +148,55 @@
                 <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
                            Text="Runs that macro's steps here, with this macro's mouse speed, imperfection and target window." />
             </StackPanel>
+        </DataTemplate>
+
+        <!-- Macro block: Auto ad skip. -->
+        <DataTemplate DataType="{x:Type m:AdSkipStep}">
+            <StackPanel>
+                <TextBlock x:Name="StopNote" Visibility="Collapsed" Style="{StaticResource Label}" TextWrapping="Wrap"
+                           Text="Ends the ad watching started by an earlier Auto ad skip step. After this point ads are left alone." />
+                <StackPanel x:Name="AdSettings">
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap" Text="Ad images (close or skip buttons, file names separated by ;)" />
+                    <TextBox Text="{Binding ImagePath, UpdateSourceTrigger=PropertyChanged}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Content="Capture one…" Click="AddAdImage_Click"
+                                ToolTip="Drag a box around an ad's close button. Add one per kind of ad you run into." />
+                        <Button Margin="6,0,0,0" Content="Clear" Click="ClearAdImages_Click" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap" Text="Close after (ms). 0 closes it at the first chance" />
+                    <TextBox Text="{Binding CloseAfterMs, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="How long an ad must have been showing before it is closed. Use the ad's length for sites that need it to play out." />
+                    <TextBlock Style="{StaticResource Label}" Text="Then" />
+                    <ComboBox ItemsSource="{x:Static m:Enums.AdActions}" SelectedItem="{Binding Action}" />
+                    <StackPanel x:Name="KeysPart" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Label}" Text="Key to press, e.g. Esc" />
+                        <TextBox Text="{Binding Keys, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <CheckBox x:Name="RestorePart" Margin="0,14,0,0" Content="Move the cursor back afterwards" IsChecked="{Binding RestoreCursor}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Check the screen every (ms)" />
+                    <TextBox Text="{Binding PollMs, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Colour tolerance (0 exact – 255)" />
+                    <TextBox Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Label}" Text="Attempts per ad, and pause between them (ms)" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Width="64" Text="{Binding MaxTries, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Width="96" Margin="6,0,0,0" Text="{Binding CooldownMs, UpdateSourceTrigger=PropertyChanged}" />
+                    </StackPanel>
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RegionEditor}" />
+                    <TextBlock Style="{StaticResource Label}" TextWrapping="Wrap"
+                               Text="Watches from this step until the macro ends or an Auto ad skip stop step. It only looks while the macro is idle, so it never cuts into a click or drag." />
+                </StackPanel>
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Stop}" Value="True">
+                    <Setter TargetName="StopNote" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="AdSettings" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Action}" Value="PressKey">
+                    <Setter TargetName="KeysPart" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="RestorePart" Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
         <!-- One editor per step type; shown for the selected step. -->
@@ -476,6 +526,12 @@
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                    <Button x:Name="BlocksButton" Margin="6,0,0,0" Content="+  Blocks" Click="AddStepButton_Click"
+                            ToolTip="Ready-made macro blocks, such as Auto ad skip.">
+                        <Button.ContextMenu>
+                            <ContextMenu /> <!-- filled from BlockCatalog in the constructor -->
+                        </Button.ContextMenu>
+                    </Button>
                     <Button Margin="6,0,0,0" Content="Remove" Click="RemoveStep_Click" />
                     <Button Margin="6,0,0,0" Padding="10,8" FontFamily="{StaticResource IconFont}" FontSize="10" Content="&#xE70E;" ToolTip="Move up" Click="MoveUp_Click" />
                     <Button Margin="6,0,0,0" Padding="10,8" FontFamily="{StaticResource IconFont}" FontSize="10" Content="&#xE70D;" ToolTip="Move down" Click="MoveDown_Click" />
@@ -537,6 +593,10 @@
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Kind}" Value="Loop">
+                                        <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
+                                        <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Kind}" Value="Ads">
                                         <Setter TargetName="Pill" Property="Background" Value="{StaticResource AccentSoft}" />
                                         <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource AccentHover}" />
                                     </DataTrigger>

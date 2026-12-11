@@ -31,6 +31,8 @@ public enum LoopMode { Count, While, Forever }
 /// <summary>Toggle starts and stops on each press; Hold runs for as long as the key is held down.</summary>
 public enum HotkeyMode { Toggle, Hold }
 public enum TriggerKind { None, DailyAt, WindowAppears, ImageAppears }
+/// <summary>What Auto ad skip does once an ad has been on screen long enough.</summary>
+public enum AdAction { Click, PressKey }
 
 /// <summary>Enum value lists for ComboBox ItemsSource bindings.</summary>
 public static class Enums
@@ -42,6 +44,7 @@ public static class Enums
     public static LoopMode[] LoopModes { get; } = Enum.GetValues<LoopMode>();
     public static HotkeyMode[] HotkeyModes { get; } = Enum.GetValues<HotkeyMode>();
     public static TriggerKind[] Triggers { get; } = Enum.GetValues<TriggerKind>();
+    public static AdAction[] AdActions { get; } = Enum.GetValues<AdAction>();
 }
 
 public interface IHasPosition
@@ -70,6 +73,7 @@ public interface IHasPosition
 [JsonDerivedType(typeof(WaitUntilStep), "waitUntil")]
 [JsonDerivedType(typeof(FocusWindowStep), "focusWindow")]
 [JsonDerivedType(typeof(RunMacroStep), "runMacro")]
+[JsonDerivedType(typeof(AdSkipStep), "adSkip")]
 public abstract class Step : Observable
 {
     private bool _enabled = true; private int _indent;
@@ -204,6 +208,49 @@ public sealed class RunMacroStep : Step
     private string _macro = "";
     public string MacroName { get => _macro; set => Set(ref _macro, value); }
     [JsonIgnore] public override string Summary => $"Run macro \"{MacroName}\"";
+}
+
+/// <summary>
+/// Macro block "Auto ad skip". From this step on, the run keeps an eye out for popup ads and closes them.
+/// It only acts while the macro is idle (between steps and during waits), so it never cuts into a click or a drag.
+/// A second step with <see cref="Stop"/> set ends the watching early; otherwise it lasts until the macro ends.
+/// </summary>
+public sealed class AdSkipStep : ImageStep
+{
+    [JsonIgnore] public override string Kind => "Ads";
+    private bool _stop, _restore = true; private AdAction _action; private string _keys = "Esc";
+    private int _after, _poll = 1000, _cooldown = 2000, _tries = 3;
+
+    /// <summary>Ends the watching started by an earlier Auto ad skip step instead of starting it.</summary>
+    public bool Stop { get => _stop; set => Set(ref _stop, value); }
+    /// <summary>How long an ad must have been showing before it is closed. 0 closes it at the first chance.</summary>
+    public int CloseAfterMs { get => _after; set => Set(ref _after, value); }
+    /// <summary>How often the screen is checked.</summary>
+    public int PollMs { get => _poll; set => Set(ref _poll, value); }
+    /// <summary>Pause before trying again when an ad is still there after a close attempt.</summary>
+    public int CooldownMs { get => _cooldown; set => Set(ref _cooldown, value); }
+    /// <summary>Close attempts per ad; after that the ad is left alone until it has gone and a new one shows up.</summary>
+    public int MaxTries { get => _tries; set => Set(ref _tries, value); }
+    public AdAction Action { get => _action; set => Set(ref _action, value); }
+    /// <summary>Key combination pressed when <see cref="Action"/> is PressKey, e.g. Esc.</summary>
+    public string Keys { get => _keys; set => Set(ref _keys, value); }
+    /// <summary>Move the cursor back to where it was after clicking an ad.</summary>
+    public bool RestoreCursor { get => _restore; set => Set(ref _restore, value); }
+
+    /// <summary>The close-button images to watch for; <see cref="ImageStep.ImagePath"/> holds their file names separated by ';'.</summary>
+    [JsonIgnore] public string[] Images => ImagePath.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    [JsonIgnore] public override string Summary
+    {
+        get
+        {
+            if (Stop) return "Stop watching for ads";
+            int n = Images.Length;
+            string what = Action == AdAction.Click ? "click" : "press " + Keys;
+            string when = CloseAfterMs <= 0 ? "at the first chance" : $"after {CloseAfterMs} ms";
+            return $"Auto ad skip ({n} image{(n == 1 ? "" : "s")}): {what} {when}";
+        }
+    }
 }
 
 public sealed class ClickStep : Step, IHasPosition
